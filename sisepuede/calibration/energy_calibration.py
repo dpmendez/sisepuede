@@ -142,7 +142,9 @@ def _build_energy_input_frame(
     model_attributes,
     verbose: bool,
 ) -> pd.DataFrame:
-    """Run AFOLU + IPPU, merge their outputs, fill any residual NaNs."""
+    """Run AFOLU + IPPU, merge their outputs, fill any residual NaNs, and
+    zero out capacity-investment ceilings so NemoMod cannot build new
+    plants during historical calibration."""
     model_afolu = AFOLU(model_attributes)
     model_ippu  = IPPU(model_attributes)
 
@@ -160,8 +162,34 @@ def _build_energy_input_frame(
         df_input_energy = df_input_energy.ffill().bfill().fillna(0.0)
         _vprint(verbose, f"Filled {nan_count} NaN values in df_input_energy.")
 
+    df_input_energy = _pin_capacity_investment_to_zero(df_input_energy, verbose)
+
     _vprint(verbose, f"df_input_energy shape: {df_input_energy.shape}\n")
     return df_input_energy
+
+
+def _pin_capacity_investment_to_zero(
+    df: pd.DataFrame,
+    verbose: bool,
+) -> pd.DataFrame:
+    """Zero out `nemomod_entc_total_annual_max_capacity_investment_pp_*_gw`
+    and `nemomod_enst_total_annual_max_capacity_investment_st_*_gw` columns
+    so NemoMod's LP cannot invest in additional pp_* capacity during
+    calibration (which uses historical data).
+
+    """
+    prefix_entc = "nemomod_entc_total_annual_max_capacity_investment_pp_"
+    prefix_enst = "nemomod_enst_total_annual_max_capacity_investment_st_"
+    cols = [c for c in df.columns if c.startswith(prefix_entc) or c.startswith(prefix_enst)]
+    if not cols:
+        return df
+    df = df.copy()
+    df[cols] = 0.0
+    _vprint(verbose,
+        f"Pinned capacity-investment ceiling to 0 on {len(cols)} pp_ and st_ "
+        f"technologies (dispatch-only mode; DCI-pp will be 0 by construction)."
+    )
+    return df
 
 
 def _run_energy_model(
