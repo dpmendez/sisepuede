@@ -58,7 +58,7 @@ from __future__ import annotations
 import warnings
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from sisepuede.calibration._df_helpers import sum_fields_at_time_period
 from sisepuede.calibration._iea_fuel_map import FUEL_SUFFIX_TO_IEA, IEA_FUEL_MAP
@@ -178,6 +178,9 @@ SIMPLEX_MODE_PARTIAL = "partial_sum"
 SIMPLEX_MODE_FULL    = "full_simplex"
 _VALID_SIMPLEX_MODES = (SIMPLEX_MODE_PARTIAL, SIMPLEX_MODE_FULL)
 
+# Row-sum tolerance below which a simplex group is treated as "fully zero"
+ZERO_SIMPLEX_TOL = 1e-9
+
 
 def build_qp_inputs(
     plan: CalibrationPlan,
@@ -208,9 +211,38 @@ def build_qp_inputs(
         target_keys     : List[Tuple[str,str]]  the IEA targets indexing rows of A
         skipped         : List[dict]            diagnostic records for dropped groups
     """
-    # 1. Pick eligible simplex groups (have IEA target + crosswalk + total)
+    # 1. Pre-pass: identify registry gids whose entire simplex has zero
+    # mass at this time_period. With no mass anywhere in the slice there
+    # is nothing to scale (multiplicative knobs can't lift zero) and
+    # nothing to redistribute, so these gids are unconditionally
+    # excluded: any plan-group column belonging to one is dropped before
+    # the aggregation row is built, and the full_simplex sibling
+    # expansion below never sees them. Done per-gid (not per-plan-group)
+    # because a plan group's columns can span multiple registry gids,
+    # and we want to catch a zero gid even when it's only one of them.
+    zero_gids: Set[int] = set()
+    for gid in simplex_registry.group_ids:
+        registry_cols = [
+            c for c in simplex_registry.columns_in_group(gid)
+            if c in df_in.columns
+        ]
+        if not registry_cols:
+            continue
+        mass = sum(
+            sum_fields_at_time_period(df_in, time_period, [c])
+            for c in registry_cols
+        )
+        if mass <= ZERO_SIMPLEX_TOL:
+            zero_gids.add(gid)
+
+    # 2. Pick eligible simplex groups (have IEA target + crosswalk + total)
     eligible: List[Tuple[object, str, str, float, float, List[str]]] = []
     skipped: List[dict] = []
+
+    for gid in sorted(zero_gids):
+        skipped.append({"phase": 2,
+                        "status": "skipped_fully_zero_simplex",
+                        "gid": gid})
 
     for group in plan.simplex_groups():
         if not group.iea_targets:
@@ -257,6 +289,17 @@ def build_qp_inputs(
                             "target": (bal, prod)})
             continue
 
+        # Drop any cols whose registry gid was flagged fully-zero above.
+        # If that leaves the plan group with nothing, skip it entirely.
+        kept = [c for c in cols_in_group
+                if simplex_registry.group_id(c) not in zero_gids]
+        if not kept:
+            skipped.append({"group": group.name, "phase": 2,
+                            "status": "skipped_plan_group_all_zero_gids",
+                            "target": (bal, prod)})
+            continue
+        cols_in_group = kept
+
         eligible.append((group, bal, prod, target_share, E_S, cols_in_group))
 
     if not eligible:
@@ -265,6 +308,7 @@ def build_qp_inputs(
             "f_default": np.zeros((0,)),
             "lb_per_col": np.zeros((0,)), "ub_per_col": np.zeros((0,)),
             "sector_indices": [], "target_keys": [], "skipped": skipped,
+            "zero_gids": zero_gids,
         }
 
     # 2. Column ordering: union of all eligible columns, deduped ───────────
@@ -388,6 +432,7 @@ def build_qp_inputs(
         "missing_per_group": missing_per_group,
         "target_keys":       target_keys,
         "skipped":           skipped,
+        "zero_gids":         zero_gids,
     }
 
 

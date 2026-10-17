@@ -89,7 +89,7 @@ import sys
 import warnings
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from sisepuede.calibration._df_helpers import (
     attach_year_column,
@@ -572,6 +572,7 @@ class Calibrator:
         touched_columns: List[str],
         log: List[dict],
         version: str,
+        ignore_group_ids: Optional[Iterable[int]] = None,
     ) -> None:
         """Check sum-to-1 for every simplex group touched by Phase 2.
 
@@ -588,14 +589,36 @@ class Calibrator:
         is not actually being enforced, so the downstream model run would
         be operating on a corrupted simplex and any IEA comparison
         afterwards would be meaningless.
+
+        `ignore_group_ids` lists registry gids that were deliberately
+        skipped upstream (e.g. build_qp_inputs dropped a fully-zero
+        group from the QP). Those gids are recorded with a dedicated log
+        status and excluded from the severity cascade so the verifier
+        does not raise on a violation that is expected to persist.
         """
+        ignored: Set[int] = set(ignore_group_ids or ())
+
         findings = self.simplex_registry.check_sums(
             df, columns_subset=touched_columns,
         )
 
-        severe = [r for r in findings if r["severity"] == "severe"]
-        strong = [r for r in findings if r["severity"] == "strong_warn"]
-        warn   = [r for r in findings if r["severity"] == "warn"]
+        acknowledged = [r for r in findings if r["group_id"] in ignored]
+        remaining    = [r for r in findings if r["group_id"] not in ignored]
+
+        for r in acknowledged:
+            log.append({
+                "phase":             2,
+                "version":           version,
+                "status":            "simplex_check_skipped_zero",
+                "group_id":          r["group_id"],
+                "n_columns":         r["n_columns"],
+                "max_abs_dev":       round(r["max_abs_dev"], 8),
+                "time_period_worst": r["time_period_worst"],
+            })
+
+        severe = [r for r in remaining if r["severity"] == "severe"]
+        strong = [r for r in remaining if r["severity"] == "strong_warn"]
+        warn   = [r for r in remaining if r["severity"] == "warn"]
 
         # Per-group log entries for anything non-ok
         for r in severe + strong + warn:
@@ -618,6 +641,7 @@ class Calibrator:
             "n_warn":              len(warn),
             "n_strong_warn":       len(strong),
             "n_severe":            len(severe),
+            "n_skipped_zero":      len(acknowledged),
         })
 
         # User-visible warnings for soft violations
@@ -820,6 +844,20 @@ class Calibrator:
         )
         log.extend(qp["skipped"])
 
+        zero_gids = sorted(qp.get("zero_gids") or ())
+        if zero_gids:
+            dropped_plan_groups = [
+                r["group"] for r in qp["skipped"]
+                if r.get("status") == "skipped_plan_group_all_zero_gids"
+            ]
+            print(
+                f"    Ignoring {len(zero_gids)} fully-zero simplex "
+                f"group(s) at time_period={time_period}: "
+                f"gids={zero_gids} (sum=0; nothing to scale or "
+                f"redistribute). Plan groups dropped as a result: "
+                f"{dropped_plan_groups or 'none'}."
+            )
+
         if len(qp["columns"]) == 0:
             warnings.warn(
                 "Phase 2 QP — no eligible simplex groups found; nothing to do."
@@ -875,11 +913,15 @@ class Calibrator:
         log.extend(apply_log)
 
         # 6. Post-condition: simplex sums still equal 1 ───────────────────
+        # Any registry gid dropped as fully-zero by build_qp_inputs is
+        # expected to still sum to 0 (not 1), so acknowledge those gids
+        # rather than letting them trip the severe-cascade.
         self._verify_simplex_sums(
             df_calibrated,
-            touched_columns = qp["columns"],
-            log             = log,
-            version         = "v2",
+            touched_columns  = qp["columns"],
+            log              = log,
+            version          = "v2",
+            ignore_group_ids = qp.get("zero_gids") or set(),
         )
 
         return df_calibrated, log
