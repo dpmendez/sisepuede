@@ -38,6 +38,7 @@ Outputs (under `--output-dir`):
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 import warnings
@@ -102,8 +103,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="LHS random seed (default: 42).")
 
     # Time window used for the IEA comparison table (same defaults as run_energy_calibration).
-    p.add_argument("--start-year", type=int, default=2015)
-    p.add_argument("--end-year",   type=int, default=2022)
+    p.add_argument("--start-year", type=int, default=2018)
+    p.add_argument("--end-year",   type=int, default=2024)
 
     # Knob configuration -- defaults match the SSP-endorsed policy.
     p.add_argument(
@@ -299,6 +300,19 @@ def main() -> None:
             "requires NemoMod / Julia; check reference files."
         )
 
+    # Surface NemoMod errors that SISEPUEDEModels.project otherwise
+    # catches silently (returns a frame with no nemomod_* columns and
+    # the sweep tags the sample MISSING_ELECTRICITY with no clue why).
+    # One stderr handler at ERROR level is enough to see the Julia
+    # exception message per failed run.
+    sisepuede_logger = logging.getLogger("sisepuede.generate_surrogate_data")
+    if not sisepuede_logger.handlers:
+        _h = logging.StreamHandler(sys.stderr)
+        _h.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
+        sisepuede_logger.addHandler(_h)
+    sisepuede_logger.setLevel(logging.ERROR)
+    sisepuede_logger.propagate = False
+
     models = SISEPUEDEModels(
         model_attributes,
         allow_electricity_run      = True,
@@ -306,7 +320,21 @@ def main() -> None:
         fp_nemomod_reference_files = file_structure.dir_ref_nemo,
         fp_nemomod_temp_sqlite_db  = file_structure.fp_sqlite_tmp_nemomod_intermediate,
         initialize_julia           = True,
+        logger                     = sisepuede_logger,
     )
+
+    # SISEPUEDEModels._log forwards to _optional_log without exc_info, so
+    # a swallowed exception loses its traceback. Wrap the instance method
+    # so every error-level log pulls sys.exc_info() -- when _log is
+    # called from inside an `except` block (as the Energy-production,
+    # Fugitive-Emissions, and Socioeconomic try/except in project() do),
+    # the full stack appears on stderr instead of just str(e).
+    _orig_log = models._log
+    def _log_with_traceback(msg, type_log = "log", **kwargs):
+        if type_log == "error":
+            kwargs.setdefault("exc_info", True)
+        return _orig_log(msg, type_log = type_log, **kwargs)
+    models._log = _log_with_traceback
 
     # ── Load calibrated input and pre-run AFOLU + IPPU ──────────────────
     if verbose:

@@ -147,8 +147,8 @@ class VariableSpec:
         automatically with CalibrationPlan.from_specs_dict(model_attributes=...).
     """
     column: str
-    lb: float = 0.8
-    ub: float = 1.2
+    lb: float = 0.75
+    ub: float = 1.25
     is_simplex_group: bool = False
     simplex_group_id: Optional[int] = None
 
@@ -922,22 +922,19 @@ class SensitivityRunner:
                 all_outputs.append(df_out)
                 all_comparisons.append(df_comp)
 
-                # SISEPUEDEModels.project silently swallows a NemoMod
-                # exception and returns a frame with no nemomod_* columns.
-                # Detect that here rather than trusting "no exception".
-                has_nemo = any(c.startswith("nemomod_") for c in df_out.columns)
-                status_row["has_nemomod_cols"] = has_nemo
-                if self.include_energy_production and not has_nemo:
-                    status_row["status"] = "missing_electricity"
-                    status_row["error_class"] = "SilentNemoModFailure"
-                    status_row["error_message"] = (
-                        "projection returned no nemomod_* columns despite "
-                        "include_energy_production=True; likely NemoMod "
-                        "raised and SISEPUEDEModels.project swallowed it"
-                    )
-                    print(f"MISSING_ELECTRICITY ({time.time() - t0:.1f}s)")
-                else:
-                    print(f"done ({time.time() - t0:.1f}s)")
+                # Previously tried to flag silent NemoMod failures by
+                # looking for a "nemomod_" column prefix in df_out. That
+                # prefix exists on *input* knobs but SISEPUEDEModels.project
+                # returns a fresh frame of computed outputs under
+                # category prefixes (energy_, demand_, prod_, ...), so the
+                # check false-positived on every healthy run. Real NemoMod
+                # or Fugitive failures now surface through the stderr
+                # logger attached in generate_surrogate_data.py (and would
+                # also raise if the exception weren't swallowed by
+                # project()'s try/except). has_nemomod_cols is retained in
+                # the status row for shard-schema stability but is always
+                # False with the current output shape.
+                print(f"done ({time.time() - t0:.1f}s)")
             except Exception as e:
                 status_row["status"] = "failed"
                 status_row["error_class"] = type(e).__name__
@@ -1231,7 +1228,7 @@ def linearity_check(
     var_column : str
         Input variable to plot on the x-axis.
     iea_balance_code : str
-        IEA balance code to plot (e.g. "TFC", "INDPROD").
+        IEA balance code to plot (e.g. "TFC", "TES", "FUELPROD").
     iea_product_code : str
         IEA product code to plot (e.g. "COAL", "ELECTR").
     years : List[int]

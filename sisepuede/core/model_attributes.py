@@ -2728,7 +2728,23 @@ class ModelAttributes:
             msg = f"""Unable to extract variable {modvar.name} in extract_model_variable: {e}
             """
             raise ValueError(msg)
-        
+
+        # Honor throw_error_on_missing_fields: if get_from_dataframe
+        # returned None because the modvar's fields are absent from df_in,
+        # either raise with a clear message or return None per the flag.
+        # Without this guard the next line crashes with
+        # "'NoneType' object has no attribute 'to_numpy'", which hides the
+        # real "field missing" condition and defeats callers that use
+        # throw_error_on_missing_fields=False as a probe for a dual-mode
+        # fallback (e.g. get_fgtv_demands_and_trade).
+        if out is None:
+            if throw_error_on_missing_fields:
+                raise ValueError(
+                    f"extract_model_variable: fields for '{modvar.name}' "
+                    f"are not present in df_in."
+                )
+            return None
+
         # convert to array
         out = out.to_numpy().astype(return_num_type)
         out = (
