@@ -170,6 +170,16 @@ def _build_parser() -> argparse.ArgumentParser:
                          "Default 1 = no batching."))
     p.add_argument("--batch-index", type=int, default=None,
                    help="0-based index of this batch. Required with --n-batches > 1.")
+    p.add_argument("--nemomod-sqlite", type=str, default=None,
+                   help=("Override the intermediate NemoMod SQLite path "
+                         "(default: SISEPUEDEFileStructure's "
+                         "fp_sqlite_tmp_nemomod_intermediate). Needed when "
+                         "running two or more batches in parallel so each "
+                         "process writes to its own file; otherwise all "
+                         "batches contend on a single SQLite lock and "
+                         "runs will silently fail. The directory is "
+                         "created if missing; the file itself is "
+                         "overwritten each solve so cleanup is just rm."))
     p.add_argument("--merge-only", action="store_true",
                    help=("Skip sampling / execution and assemble a "
                          "SensitivityResult from shards under "
@@ -299,6 +309,17 @@ def main() -> None:
             "SISEPUEDEFileStructure.allow_electricity_run is False. v3 "
             "requires NemoMod / Julia; check reference files."
         )
+
+    # Allow the caller to point NemoMod at a per-batch intermediate
+    # SQLite file so parallel batches don't contend on the shared
+    # default. Must be set BEFORE SISEPUEDEModels is constructed, since
+    # that's when the path is handed to NemoMod.
+    if args.nemomod_sqlite is not None:
+        os.makedirs(os.path.dirname(os.path.abspath(args.nemomod_sqlite)),
+                    exist_ok=True)
+        file_structure.fp_sqlite_tmp_nemomod_intermediate = args.nemomod_sqlite
+        if verbose:
+            print(f"      nemomod sqlite      : {args.nemomod_sqlite}")
 
     # Surface NemoMod errors that SISEPUEDEModels.project otherwise
     # catches silently (returns a frame with no nemomod_* columns and
