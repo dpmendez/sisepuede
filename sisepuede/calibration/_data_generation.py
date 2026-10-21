@@ -78,7 +78,7 @@ DEFAULT_KNOB_PREFIX_FILTERS: List[str] = [
     "nemomod_enfu_reserve_margin_fuel_electricity",
 ]
 
-DEFAULT_KNOB_BOUNDS: Tuple[float, float] = (0.8, 1.2)
+DEFAULT_KNOB_BOUNDS: Tuple[float, float] = (0.75, 1.25)
 
 
 def generate_lhs_training_data(
@@ -530,11 +530,21 @@ def _write_bundle_stubs(
     """
     baseline_path = os.path.join(bundle_dir, "baseline.pkl")
     metadata_path = os.path.join(bundle_dir, "metadata.json")
+    design_path   = os.path.join(bundle_dir, "design.csv")
 
     if not os.path.exists(baseline_path):
         pd.to_pickle(df_input_energy, baseline_path)
         if verbose:
             print(f"  wrote baseline.pkl (stub) -> {baseline_path}")
+
+    # merge_bundle_shards reads design.csv to rebuild input_samples from
+    # the unit-cube LHS. Persist it here on the first batch so a merge
+    # can run from shards alone, without re-sampling or needing the
+    # original --design-path file.
+    if not os.path.exists(design_path):
+        design_source["unit"].to_csv(design_path, index=False)
+        if verbose:
+            print(f"  wrote design.csv -> {design_path}")
 
     if not os.path.exists(metadata_path):
         stub = {
