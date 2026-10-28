@@ -49,8 +49,8 @@ Unit handling:
   ktoe -> x41.868
 
 Exports sign convention:
-  IEA stores exports as negative numbers. Values are returned as-is.
-  Take abs() if you need magnitudes.
+  IEA stores exports as negative; SSP's ELEXPORTS field is positive-magnitude.
+  Exports are returned as positive magnitudes to match SSP’s convention.
 """
 
 import os
@@ -79,7 +79,7 @@ _ROW_LABEL_TO_PRODUCT: Dict[str, str] = {
     "wind solar etc.":                      "WINDSOLAR",
     "wind":                                 "WIND",
     "solar pv":                             "SOLARPV",
-    "solar thermal":                        "SOLARTH",
+    # "solar thermal":                        "SOLARTH",
     "biofuels and waste":                   "BIOWASTE",
     "biofuels":                             "BIOFUEL",
     "waste":                                "WASTE",
@@ -536,6 +536,11 @@ class IEADataLoader:
                 continue   # unknown mode
 
             value_tj = self._unit_to_tj(row["value"], row["units"])
+
+            # IEA stores exports as negative; SSP's ELEXPORTS field is positive-magnitude.
+            # Align sign so the crosswalk comparison is on magnitude, not sign.
+            if product_code == "EXPORTS":
+                value_tj = abs(value_tj)
 
             rows.append({
                 "iea_balance_code":  balance_code,

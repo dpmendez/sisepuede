@@ -584,12 +584,12 @@ class IEACrosswalkBuilder:
                 "pp_solar covers both PV and thermal; "
                 "sum IEA Solar PV + Solar thermal for best comparison",
             ),
-            (
-                "SOLARTH",  "Solar thermal",
-                ["pp_solar"],
-                "direct", "approximate",
-                "mapped to same pp_solar as Solar PV; do not double-count",
-            ),
+            # (
+            #     "SOLARTH",  "Solar thermal",
+            #     ["pp_solar"],
+            #     "direct", "approximate",
+            #     "mapped to same pp_solar as Solar PV; do not double-count",
+            # ),
             (
                 "BIOFUEL",  "Biofuels",
                 ["pp_biomass", "pp_biogas"],
