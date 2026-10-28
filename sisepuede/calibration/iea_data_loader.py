@@ -76,6 +76,7 @@ _ROW_LABEL_TO_PRODUCT: Dict[str, str] = {
     "natural gas":                          "NATGAS",
     "nuclear":                              "NUCLEAR",
     "hydro":                                "HYDRO",
+    "hydropower":                           "HYDRO",  # e.g. Mexico
     "wind solar etc.":                      "WINDSOLAR",
     "wind":                                 "WIND",
     "solar pv":                             "SOLARPV",
