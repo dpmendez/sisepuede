@@ -9,7 +9,7 @@ distinct read pattern.
 from __future__ import annotations
 
 import pandas as pd
-from typing import List
+from typing import List, Tuple
 
 
 def sum_fields_at_time_period(
@@ -33,6 +33,20 @@ def sum_fields_at_time_period(
         return 0.0
 
     return float(df.loc[mask, available].sum(axis=1).iloc[0])
+
+
+def signed_sum_fields_at_time_period(
+    df: pd.DataFrame,
+    time_period: int,
+    signed_fields: List[Tuple[str, int]],
+) -> float:
+    """Like sum_fields_at_time_period, for crosswalk (field, +1|-1) pairs
+    (`-field` cells, e.g. TES exports or agriculture removed from INDUSTRY
+    fuel rows). Missing fields are dropped, as in the unsigned version."""
+    pos = [f for f, s in signed_fields if s > 0]
+    neg = [f for f, s in signed_fields if s < 0]
+    return (sum_fields_at_time_period(df, time_period, pos)
+            - sum_fields_at_time_period(df, time_period, neg))
 
 
 def attach_year_column(

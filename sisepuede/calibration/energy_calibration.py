@@ -42,6 +42,7 @@ from sisepuede.calibration.build_iea_energy_crosswalk    import IEACrosswalkBuil
 from sisepuede.calibration.calibrator                    import Calibrator
 from sisepuede.calibration.iea_crosswalk                 import IEACrosswalk
 from sisepuede.calibration.iea_data_loader               import IEADataLoader
+from sisepuede.calibration._derived_outputs import add_inen_agriculture_fuel_consumption
 
 from sisepuede.calibration._plotting import (
     plot_baseline_discrepancy_bar,
@@ -185,10 +186,14 @@ def _run_energy_model(
 def _build_comparison(
     xw: IEACrosswalk,
     df_out: pd.DataFrame,
+    df_in: pd.DataFrame,
     df_iea_raw: pd.DataFrame,
     start_year: int,
     end_year: int,
 ) -> pd.DataFrame:
+    # Derived agriculture-by-fuel columns, subtracted from the INDUSTRY
+    # by-fuel rows by the crosswalk (_derived_outputs).
+    df_out = add_inen_agriculture_fuel_consumption(df_out, df_in)
     df_ssp = xw.aggregate_sisepuede(df_out, col_year="year")
     return xw.build_comparison(
         df_ssp, df_iea_raw,
@@ -526,7 +531,7 @@ def energy_calibration(
         df_out_baseline = _run_energy_model(
             model_energycon, df_input_energy, "baseline", verbose,
         )
-    df_comp_baseline = _build_comparison(xw, df_out_baseline, df_iea_raw, start_year, end_year)
+    df_comp_baseline = _build_comparison(xw, df_out_baseline, df_input_energy, df_iea_raw, start_year, end_year)
 
     n_pairs = df_comp_baseline[["iea_balance_code", "iea_product_code"]].drop_duplicates().shape[0]
     _vprint(verbose, f"Baseline comparison: {len(df_comp_baseline)} rows, {n_pairs} unique pairs\n")
@@ -631,7 +636,7 @@ def energy_calibration(
         df_out_calibrated = _run_energy_model(
             model_energycon, df_calibrated, "calibrated", verbose,
         )
-    df_comp_calibrated = _build_comparison(xw, df_out_calibrated, df_iea_raw, start_year, end_year)
+    df_comp_calibrated = _build_comparison(xw, df_out_calibrated, df_calibrated, df_iea_raw, start_year, end_year)
 
     df_knobs = calibrator.summarize_knobs(df_input_energy, df_calibrated, plan)
 

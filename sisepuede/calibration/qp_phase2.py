@@ -92,7 +92,14 @@ import numpy as np
 import pandas as pd
 from typing import Dict, List, Optional, Set, Tuple
 
-from sisepuede.calibration._df_helpers import sum_fields_at_time_period
+from sisepuede.calibration._derived_outputs import (
+    FRAC_SUFFIX_TO_ENFU_FUEL,
+    INEN_EFFICIENCY_FIELD_FMT,
+)
+from sisepuede.calibration._df_helpers import (
+    signed_sum_fields_at_time_period,
+    sum_fields_at_time_period,
+)
 from sisepuede.calibration._iea_fuel_map import FUEL_SUFFIX_TO_IEA, IEA_FUEL_MAP
 from sisepuede.calibration._simplex_registry import SimplexRegistry
 from sisepuede.calibration.calibration_group import CalibrationPlan
@@ -142,13 +149,12 @@ _BALANCE_TO_PATTERNS: Dict[str, Dict[str, str]] = {
 # "Efficiency correction" in the module docstring). Balances not listed
 # here are treated as eta = 1.
 _EFFICIENCY_FIELD_FMT: Dict[str, str] = {
-    "INDUSTRY": "efficfactor_enfu_industrial_energy_fuel_{fuel}",
+    "INDUSTRY": INEN_EFFICIENCY_FIELD_FMT,
 }
 
-# Frac-column fuel suffixes whose ENFU fuel category has a different name.
-_FRAC_SUFFIX_TO_EFFICIENCY_FUEL: Dict[str, str] = {
-    "solid_biomass": "biomass",
-}
+# Frac-column fuel suffixes whose ENFU fuel category has a different name
+# (shared with _derived_outputs).
+_FRAC_SUFFIX_TO_EFFICIENCY_FUEL: Dict[str, str] = FRAC_SUFFIX_TO_ENFU_FUEL
 
 
 ##########################
@@ -460,8 +466,9 @@ def build_qp_inputs(
                             "status": "skipped_no_sector_total_xw",
                             "target": (bal, prod)})
             continue
-        ssp_total_fields = entry["ssp_fields"]
-        E_S = sum_fields_at_time_period(df_out, time_period, ssp_total_fields)
+        E_S = signed_sum_fields_at_time_period(
+            df_out, time_period, entry["ssp_fields_signed"],
+        )
         if E_S <= 0.0:
             skipped.append({"group": group.name, "phase": 2,
                             "status": "skipped_zero_sector_total",

@@ -28,6 +28,8 @@ import numpy as np
 import os
 import pandas as pd
 import sisepuede.core.support_classes as sc
+import warnings
+from sisepuede.calibration._derived_outputs import DERIVED_AGRI_FUEL_PREFIX
 from typing import *
 
 
@@ -268,6 +270,11 @@ class IEACrosswalk:
         3. Sums across the surviving columns for each year.
         4. Multiplies by unit_conversion_to_tj (PJ -> TJ for energy).
 
+        `-field` cells are subtracted. INDUSTRY by-fuel rows subtract
+        agriculture via derived columns that only exist after
+        _derived_outputs.add_inen_agriculture_fuel_consumption(); without
+        them those rows include agriculture, and a warning says so.
+
         Function Arguments
         ------------------
         df_sisepuede : pd.DataFrame
@@ -283,6 +290,7 @@ class IEACrosswalk:
 
         available_cols = set(df_sisepuede.columns)
         rows = []
+        missing_derived: set = set()
 
         meta_cols = [
             "iea_balance_code", "iea_balance_name",
@@ -300,6 +308,10 @@ class IEACrosswalk:
             signed_found = [
                 (v, s) for (v, s) in signed_requested if v in available_cols
             ]
+            missing_derived.update(
+                v for v, _ in signed_requested
+                if v.startswith(DERIVED_AGRI_FUEL_PREFIX) and v not in available_cols
+            )
 
             if not signed_found:
                 continue
@@ -333,6 +345,15 @@ class IEACrosswalk:
                  ]
             )
         
+        if missing_derived:
+            warnings.warn(
+                "IEACrosswalk.aggregate_sisepuede: derived agriculture columns "
+                f"missing ({len(missing_derived)}, e.g. {sorted(missing_derived)[0]}); "
+                "INDUSTRY by-fuel rows will include agriculture. Pass the model "
+                "output through _derived_outputs.add_inen_agriculture_fuel_"
+                "consumption(df_out, df_in) first."
+            )
+
         if not rows:
              return pd.DataFrame()
         
@@ -568,3 +589,16 @@ class IEACrosswalk:
         if entry is None:
             return []
         return entry["ssp_fields"]
+
+    def get_signed_ssp_fields_for_target(self,
+        iea_balance_code: str,
+        iea_product_code: str,
+    ) -> List[Tuple[str, int]]:
+        """Signed version of get_ssp_fields_for_target: (field, +1 | -1)
+        pairs, where -1 marks a `-field` cell to subtract. Use this (with
+        _df_helpers.signed_sum_fields_at_time_period) wherever the value is
+        computed; get_ssp_fields_for_target drops the signs."""
+        entry = self.get_crosswalk_entry(iea_balance_code, iea_product_code)
+        if entry is None:
+            return []
+        return list(entry["ssp_fields_signed"])

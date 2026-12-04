@@ -91,8 +91,12 @@ import numpy as np
 import pandas as pd
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+from sisepuede.calibration._derived_outputs import (
+    add_inen_agriculture_fuel_consumption,
+)
 from sisepuede.calibration._df_helpers import (
     attach_year_column,
+    signed_sum_fields_at_time_period,
     sum_fields_at_time_period,
 )
 from sisepuede.calibration.calibration_group import CalibrationGroup, CalibrationPlan
@@ -234,15 +238,21 @@ class Calibrator:
     # ------------------------------------------------------------------
 
     def _run_model(self, df_in: pd.DataFrame) -> pd.DataFrame:
-        """Run the SISEPUEDE model and return the output DataFrame."""
+        """Run the SISEPUEDE model and return the output DataFrame.
+
+        Adds the derived agriculture-by-fuel columns the crosswalk subtracts
+        from the INDUSTRY by-fuel rows (_derived_outputs).
+        """
         from sisepuede.manager.sisepuede_models import SISEPUEDEModels
 
         if isinstance(self.models, SISEPUEDEModels):
-            return self.models.project(
+            df_out = self.models.project(
                 df_in,
                 include_electricity_in_energy=self.include_energy_production,
             )
-        return self.models.project(df_in)
+        else:
+            df_out = self.models.project(df_in)
+        return add_inen_agriculture_fuel_consumption(df_out, df_in)
 
     def _get_time_period(self, df_in: pd.DataFrame) -> int:
         """Return the time_period integer that corresponds to year_target.
@@ -347,11 +357,13 @@ class Calibrator:
                             "target": (bal, prod)})
                 continue
 
-            # Get SSP output fields from crosswalk, filtered to available columns
-            ssp_fields = [
-                f for f in self.crosswalk.get_ssp_fields_for_target(bal, prod)
+            # Get SSP output fields from crosswalk, filtered to available
+            # columns. Signed: `-field` cells are subtracted.
+            ssp_fields_signed = [
+                (f, s) for f, s in self.crosswalk.get_signed_ssp_fields_for_target(bal, prod)
                 if f in available_output_cols
             ]
+            ssp_fields = [f for f, _ in ssp_fields_signed]
             if not ssp_fields:
                 warnings.warn(
                     f"Phase 1 — group '{group.name}': no SSP output fields found "
@@ -362,7 +374,7 @@ class Calibrator:
                 continue
 
             # Measure current model output at the target time period
-            current_ssp = sum_fields_at_time_period(df_out, time_period, ssp_fields)
+            current_ssp = signed_sum_fields_at_time_period(df_out, time_period, ssp_fields_signed)
 
             if current_ssp == 0.0:
                 warnings.warn(
@@ -469,16 +481,17 @@ class Calibrator:
             target_share = iea_fuel_tj / iea_total_tj
 
             # ── Current model shares ─────────────────────────────────────────
-            ssp_fuel_fields  = self.crosswalk.get_ssp_fields_for_target(bal, prod)
-            ssp_total_fields = self.crosswalk.get_ssp_fields_for_target(bal, bal)
+            # Signed: INDUSTRY fuel rows subtract agriculture (`-field`).
+            ssp_fuel_fields  = self.crosswalk.get_signed_ssp_fields_for_target(bal, prod)
+            ssp_total_fields = self.crosswalk.get_signed_ssp_fields_for_target(bal, bal)
 
             if not ssp_fuel_fields or not ssp_total_fields:
                 log.append({"group": group.name, "phase": 2,
                             "status": "skipped_no_crosswalk", "target": (bal, prod)})
                 continue
 
-            current_fuel_ssp  = sum_fields_at_time_period(df_out, time_period, ssp_fuel_fields)
-            current_total_ssp = sum_fields_at_time_period(df_out, time_period, ssp_total_fields)
+            current_fuel_ssp  = signed_sum_fields_at_time_period(df_out, time_period, ssp_fuel_fields)
+            current_total_ssp = signed_sum_fields_at_time_period(df_out, time_period, ssp_total_fields)
 
             if current_total_ssp == 0.0:
                 log.append({"group": group.name, "phase": 2,

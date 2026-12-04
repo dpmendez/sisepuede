@@ -28,6 +28,11 @@ import pandas as pd
 from typing import *
 
 from sisepuede.calibration._iea_fuel_map import fuel_keys, agg_type
+from sisepuede.calibration._derived_outputs import DERIVED_AGRI_FUEL_FMT
+
+# Marker splitting energy_demand_enfu_subsector_total_pj_inen_fuel_{fuel}
+# into its fuel name (to name the matching derived agriculture column).
+_INEN_FUEL_MARKER = "_inen_fuel_"
 
 
 
@@ -723,6 +728,15 @@ class IEACrosswalkBuilder:
         fuels demand equals consumption. For electricity both IEA TFC and
         SISEPUEDE demand measure at point of delivery before T&D losses, so
         they are directly comparable.
+
+        The ENFU demand output covers every INEN category, agriculture_and
+        _livestock included, but IEA (INDUSTRY, fuel) excludes agriculture
+        (it is AGRICULT). Each row therefore subtracts agriculture's
+        consumption of the same fuels (`-derived_energy_consumption_inen_
+        agriculture_and_livestock_fuel_{fuel}`). SISEPUEDE does not output
+        that breakdown; the calibration derives it exactly from the inputs
+        (sisepuede.calibration._derived_outputs). On a frame without the
+        derived columns the subtraction is skipped (agriculture included).
         """
 
         rows = self._section("INDUSTRY TOTAL FINAL CONSUMPTION BY SOURCE")
@@ -741,6 +755,10 @@ class IEACrosswalkBuilder:
             "-- For electricity: both IEA TFC and SISEPUEDE demand measure at "
             "point of delivery to industry --",
             "-- (before T&D losses), so they are directly comparable. --",
+            "-- Agriculture is subtracted (-derived_..._agriculture_and_livestock_fuel_*): "
+            "IEA INDUSTRY excludes it. --",
+            "-- Those columns are derived by sisepuede.calibration._derived_outputs; "
+            "absent, agriculture stays in. --",
         ]:
             rows.append(self._note_row(line))
         rows.append({k: None for k in _COLS})
@@ -796,12 +814,18 @@ class IEACrosswalkBuilder:
             ),
         ]:
             note = f"{note_base}; {extra}" if extra else note_base
+            note += "; minus agriculture_and_livestock (derived, see _derived_outputs)"
+            fields = self._fields_for(inen_var, fuel_cats)
+            agri = [
+                "-" + DERIVED_AGRI_FUEL_FMT.format(fuel=f.split(_INEN_FUEL_MARKER, 1)[1])
+                for f in fields if _INEN_FUEL_MARKER in f
+            ]
             rows.append(self._row(
                 "INDUSTRY",
                 "Industry total final consumption by source",
                 product_code, product_name,
                 "inen",
-                self._fields_for(inen_var, fuel_cats),
+                fields + agri,
                 agg, "PJ", 1000, quality, note,
             ))
 

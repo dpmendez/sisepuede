@@ -63,12 +63,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gamma",          type=float, default=100.0,
                    help="QP regularisation weight, used when cal-option in {3,4} (default: 100.0).")
     p.add_argument("--enforce-varspec-bounds", action="store_true",
-                   help="Enforce VariableSpec bounds in the QP (cal-option in {3,4}).")
+                   help=(
+                       "Enforce VariableSpec scale-factor bounds on the fuel "
+                       "fractions in the QP (cal-option in {3,4}). Zero-default "
+                       "fractions are pinned at 0. Works with both "
+                       "--simplex-mode values and with the INDUSTRY efficiency "
+                       "correction."
+                   ))
     p.add_argument("--simplex-mode", type=str, default="full_simplex",
                    choices=["full_simplex", "partial_sum"],
                    help=(
                        "How the Phase-2 QP treats the simplex constraint when "
                        "only some fuels of a simplex group have IEA targets. "
+                       "full_simplex (default): every sibling enters the QP and "
+                       "each group sums to 1. partial_sum: only targeted "
+                       "fractions enter; they keep their default partial sum "
+                       "and untargeted siblings are left as they are."
                    ))
     p.add_argument("--consumption-lb", type=float, default=None,
                    help=(
