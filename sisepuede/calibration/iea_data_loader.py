@@ -71,13 +71,17 @@ _KTOE_TO_TJ = 41.868    # 1 ktoe = 41.868 TJ
 _ROW_LABEL_TO_PRODUCT: Dict[str, str] = {
     # Energy products (used in supply / sectoral-by-source / electricity folders)
     "coal":                                 "COAL",
+    "coal and coal products":               "COAL",   # e.g. Mexico
     "oil":                                  "OIL",
     "oil products":                         "OIL",
+    "oil and oil products":                 "OIL",    # e.g. Mexico
     "natural gas":                          "NATGAS",
     "nuclear":                              "NUCLEAR",
     "hydro":                                "HYDRO",
     "hydropower":                           "HYDRO",  # e.g. Mexico
     "wind solar etc.":                      "WINDSOLAR",
+    "wind, solar, etc.":                    "WINDSOLAR",
+    "solar, wind and other renewables":     "WINDSOLAR",  # e.g. Mexico
     "wind":                                 "WIND",
     "solar pv":                             "SOLARPV",
     # "solar thermal":                        "SOLARTH",
@@ -109,6 +113,7 @@ _ROW_LABEL_TO_BALANCE_TFC: Dict[str, str] = {
     "commercial and public services":           "COMMPUB",
     "agriculture / forestry":                   "AGRICULT",
     "agriculture/forestry":                     "AGRICULT",   # e.g. Peru (no spaces)
+    "agriculture and forestry":                 "AGRICULT",   # e.g. Mexico
     "agriculture":                              "AGRICULT",
 }
 
@@ -122,6 +127,7 @@ _ROW_LABEL_TO_PRODUCT_TFC: Dict[str, str] = {
     "commercial and public services":           "COMMPUB",
     "agriculture / forestry":                   "AGRICULT",
     "agriculture/forestry":                     "AGRICULT",
+    "agriculture and forestry":                 "AGRICULT",
     "agriculture":                              "AGRICULT",
 }
 
