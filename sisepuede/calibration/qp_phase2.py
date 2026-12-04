@@ -39,6 +39,38 @@ sector total) and would also need an explicit TJ <-> PJ conversion since
 C^IEA is in TJ while E_S is in PJ. Iteration already closes the small
 Phase-1/Phase-2 coupling.
 
+Efficiency correction (INDUSTRY)
+--------------------------------
+INEN fuel fractions split *useful* (point-of-use) energy, not fuel
+consumption. The model converts each fuel through its efficiency factor
+eta_f (efficfactor_enfu_industrial_energy_fuel_*; see
+EnergyConsumption.project_energy_consumption_by_fuel_from_fuel_cats):
+
+    consumption_f = demand * f_f / eta_f
+
+so the share of fuel F in a category's consumption is
+
+    s_f = (f_f / eta_f) / sum_g (f_g / eta_g).
+
+A @ f only equals the model's consumption share when every eta is 1. For
+Mexico 2022 eta_electricity = 2.41 and eta_coal = 0.60, so an electricity
+fraction of 0.48 is a consumption share of ~0.25. For INDUSTRY columns the
+QP therefore solves in consumption-share space: `f_default` returned by
+build_qp_inputs holds s (not f), the solver works on s, and
+consumption_shares_to_fracs() maps the solution back to fractions via
+f_f proportional to s_f * eta_f before write-back. The mapping is exact
+and one-to-one within each simplex group. Other balances use eta = 1
+(identity), pending their own corrections (SCOE heat fractions have
+efficiencies and exclude appliance electricity).
+
+Shares are always taken over the whole registry simplex. In partial_sum
+mode the siblings without IEA targets are not QP columns, so their
+weight enters as `out_weight`, and solve_phase2_qp replaces the plain
+partial-sum constraint with a weighted one that keeps those siblings'
+fractions fixed while the consumption denominator moves (see its
+docstring). VariableSpec bounds stay bounds on the fractions; for mapped
+groups they are imposed as exact linear constraints on s.
+
 Wiring back into the model
 --------------------------
 The QP returns a vector of fractions at the calibration year only. To
@@ -80,10 +112,11 @@ _FUEL_SUFFIXES_LONGEST_FIRST: List[str] = sorted(
 # from which we compute per-subsector total energy (E_s).
 #
 # AGRICULT is intentionally absent: it is a scalar Phase-1 target with no
-# fuel-mix simplex columns of its own. Agriculture's frac columns are named
-# frac_inen_energy_agriculture_and_livestock_{fuel} and therefore route to
-# INDUSTRY via the `frac_inen_energy_` prefix; the IEA crosswalk has no
-# (AGRICULT, FUEL) target to score against in the QP.
+# fuel-mix simplex columns of its own. Agriculture's frac columns
+# (frac_inen_energy_agriculture_and_livestock_{fuel}) share the
+# `frac_inen_energy_` prefix, but build_energy_calibration_plan excludes
+# them from the industry__{fuel} groups (commit f0e1321), so they never
+# enter the QP; the IEA crosswalk has no (AGRICULT, FUEL) target either.
 _BALANCE_TO_PATTERNS: Dict[str, Dict[str, str]] = {
     "INDUSTRY": {
         "frac_prefix":   "frac_inen_energy_",
@@ -102,6 +135,142 @@ _BALANCE_TO_PATTERNS: Dict[str, Dict[str, str]] = {
         "ssp_total_fmt": "energy_consumption_scoe_commercial_municipal",
     },
 }
+
+
+# Per-balance input field holding each fuel's efficiency factor, used to
+# convert fractions of useful energy into shares of fuel consumption (see
+# "Efficiency correction" in the module docstring). Balances not listed
+# here are treated as eta = 1.
+_EFFICIENCY_FIELD_FMT: Dict[str, str] = {
+    "INDUSTRY": "efficfactor_enfu_industrial_energy_fuel_{fuel}",
+}
+
+# Frac-column fuel suffixes whose ENFU fuel category has a different name.
+_FRAC_SUFFIX_TO_EFFICIENCY_FUEL: Dict[str, str] = {
+    "solid_biomass": "biomass",
+}
+
+
+##########################
+#    EFFICIENCY MAPPING  #
+##########################
+
+def _default_mapped(eff: np.ndarray, sector_indices: List[np.ndarray]) -> np.ndarray:
+    """A group needs the mapping unless all its efficiencies are 1."""
+    return np.array([not np.allclose(eff[idx], 1.0) for idx in sector_indices],
+                    dtype=bool)
+
+
+def fracs_to_consumption_shares(
+    f: np.ndarray,
+    eff: np.ndarray,
+    sector_indices: List[np.ndarray],
+    mapped: Optional[np.ndarray] = None,
+    out_weight: Optional[np.ndarray] = None,
+    out_mass: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Map fractions of useful energy to shares of fuel consumption.
+
+    Within each simplex group g,
+
+        s_j = (f_j / eta_j) / D_g * M_g,   D_g = sum over the whole simplex
+                                                 of f_k / eta_k
+                                           M_g = the simplex's fraction sum
+
+    so a simplex that does not sum to 1 keeps its sum. In full_simplex mode
+    every sibling is a QP column and D_g, M_g come from `f` alone. In
+    partial_sum mode some siblings are not QP columns; pass their totals
+    as `out_weight[g]` (sum f/eta) and `out_mass[g]` (sum f) so the shares
+    are taken against the whole simplex.
+
+    Groups with `mapped[g]` False are returned unchanged (default: groups
+    whose efficiencies are all 1).
+
+    Returns
+    -------
+    s         : ndarray (n,)   shares for mapped groups, `f` elsewhere
+    out_share : ndarray (G,)   per group, the share (consumption share for
+                               mapped groups, fraction otherwise) held by
+                               siblings outside the QP; 0 in full_simplex
+    """
+    f = np.asarray(f, dtype=float)
+    G = len(sector_indices)
+    if mapped is None:
+        mapped = _default_mapped(eff, sector_indices)
+    r_w = np.zeros(G) if out_weight is None else np.asarray(out_weight, float)
+    r_m = np.zeros(G) if out_mass is None else np.asarray(out_mass, float)
+    s = f.copy()
+    out_share = r_m.copy()
+    for g, idx in enumerate(sector_indices):
+        if not mapped[g]:
+            continue
+        w = np.clip(f[idx], 0.0, None) / eff[idx]
+        tot = w.sum() + r_w[g]
+        if tot > 0.0:
+            mass = f[idx].sum() + r_m[g]
+            s[idx] = w / tot * mass
+            out_share[g] = r_w[g] / tot * mass
+    return s, out_share
+
+
+def consumption_shares_to_fracs(
+    s: np.ndarray,
+    eff: np.ndarray,
+    sector_indices: List[np.ndarray],
+    frac_mass: Optional[np.ndarray] = None,
+    mapped: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Inverse of fracs_to_consumption_shares.
+
+    Within each mapped group, f_j = s_j * eta_j * F_g / sum_k (s_k * eta_k),
+    where F_g = `frac_mass[g]` is the fraction sum the QP columns must keep
+    (1 in full_simplex; the default partial sum in partial_sum). Default
+    F_g = sum s[idx] (the full_simplex case). In partial_sum mode the solver
+    constraint (see solve_phase2_qp) makes these fractions reproduce the
+    shares `s` exactly while leaving siblings outside the QP untouched.
+    """
+    s = np.asarray(s, dtype=float)
+    if mapped is None:
+        mapped = _default_mapped(eff, sector_indices)
+    f = s.copy()
+    for g, idx in enumerate(sector_indices):
+        if not mapped[g]:
+            continue
+        w = np.clip(s[idx], 0.0, None) * eff[idx]
+        tot = w.sum()
+        if tot > 0.0:
+            mass = s[idx].sum() if frac_mass is None else float(frac_mass[g])
+            f[idx] = w / tot * mass
+    return f
+
+
+def _efficiency_per_column(
+    columns: List[str],
+    df_in: pd.DataFrame,
+    time_period: int,
+) -> Tuple[np.ndarray, List[str]]:
+    """eta per QP column at time_period (1.0 for balances without an
+    efficiency field). Returns (eff, columns_missing_efficiency)."""
+    eff = np.ones(len(columns))
+    missing: List[str] = []
+    for j, c in enumerate(columns):
+        parsed = parse_frac_column(c)
+        if parsed is None:
+            continue
+        bal, _, suf, _ = parsed
+        fmt = _EFFICIENCY_FIELD_FMT.get(bal)
+        if fmt is None:
+            continue
+        field = fmt.format(fuel = _FRAC_SUFFIX_TO_EFFICIENCY_FUEL.get(suf, suf))
+        eta = (
+            sum_fields_at_time_period(df_in, time_period, [field])
+            if field in df_in.columns else 0.0
+        )
+        if eta > 0.0:
+            eff[j] = eta
+        else:
+            missing.append(c)
+    return eff, missing
 
 
 ##########################
@@ -191,6 +360,7 @@ def build_qp_inputs(
     iea_tj: Dict[Tuple[str, str], float],
     simplex_registry: SimplexRegistry,
     simplex_mode: str = SIMPLEX_MODE_FULL,
+    efficiency_correction: bool = True,
 ) -> Dict[str, object]:
     """Build the matrices and vectors for the Phase-2 QP.
 
@@ -205,9 +375,26 @@ def build_qp_inputs(
         columns         : List[str]             order of columns in A and f
         A               : np.ndarray (m, n)
         b               : np.ndarray (m,)
-        f_default       : np.ndarray (n,)
+        f_default       : np.ndarray (n,)       QP starting point. For INDUSTRY
+                                                columns (when efficiency_correction
+                                                is on) these are consumption
+                                                shares, not fractions -- map a
+                                                solution back with
+                                                consumption_shares_to_fracs().
+        f_default_frac  : np.ndarray (n,)       the input fractions themselves
+        eff_per_col     : np.ndarray (n,)       eta used for the mapping (1.0
+                                                where no correction applies)
         sector_indices  : List[np.ndarray]      column-index arrays per simplex
                                                 group id (for sum-to-1 constraints)
+        eff_mapped      : np.ndarray (G,) bool  per group: True if its columns
+                                                are consumption shares
+        out_share_default : np.ndarray (G,)     per group: default share held by
+                                                registry siblings outside the
+                                                QP (0 in full_simplex)
+        frac_mass       : np.ndarray (G,)       per group: fraction sum the QP
+                                                columns keep (1 in full_simplex,
+                                                the default partial sum in
+                                                partial_sum)
         target_keys     : List[Tuple[str,str]]  the IEA targets indexing rows of A
         skipped         : List[dict]            diagnostic records for dropped groups
     """
@@ -305,7 +492,9 @@ def build_qp_inputs(
     if not eligible:
         return {
             "columns": [], "A": np.zeros((0, 0)), "b": np.zeros((0,)),
-            "f_default": np.zeros((0,)),
+            "f_default": np.zeros((0,)), "f_default_frac": np.zeros((0,)),
+            "eff_per_col": np.zeros((0,)), "eff_mapped": np.zeros((0,), bool),
+            "out_share_default": np.zeros((0,)), "frac_mass": np.zeros((0,)),
             "lb_per_col": np.zeros((0,)), "ub_per_col": np.zeros((0,)),
             "sector_indices": [], "target_keys": [], "skipped": skipped,
             "zero_gids": zero_gids,
@@ -420,11 +609,63 @@ def build_qp_inputs(
         for gid in sector_group_ids
     }
 
+    # 7. Efficiency correction: move INDUSTRY columns from fractions of
+    # useful energy to shares of fuel consumption (module docstring).
+    # Shares are taken against the whole registry simplex: in partial_sum
+    # mode the siblings left out of the QP still count in the denominator
+    # (out_weight / out_mass), and the solver adds a constraint that keeps
+    # them untouched.
+    G = len(sector_indices)
+    f_default_frac = f_default.copy()
+    eff_per_col = np.ones(n)
+    eff_mapped = np.zeros(G, dtype=bool)
+    out_share_default = np.zeros(G)
+    frac_mass = np.array(
+        [1.0 if simplex_mode == SIMPLEX_MODE_FULL else float(f_default_frac[idx].sum())
+         for idx in sector_indices]
+    )
+    if efficiency_correction:
+        eff_per_col, eff_missing = _efficiency_per_column(columns, df_in, time_period)
+        eff_missing = [c for c in eff_missing if f_default[col_idx[c]] > 0.0]
+        out_weight = np.zeros(G)
+        out_mass = np.zeros(G)
+        for g, gid in enumerate(sector_group_ids):
+            out_cols = [c for c in missing_per_group[gid] if c in df_in.columns]
+            if not out_cols:
+                continue
+            f_out = np.array(
+                [sum_fields_at_time_period(df_in, time_period, [c]) for c in out_cols],
+                dtype=float,
+            )
+            eta_out, miss_out = _efficiency_per_column(out_cols, df_in, time_period)
+            eff_missing += [c for c, v in zip(out_cols, f_out)
+                            if c in miss_out and v > 0.0]
+            f_out = np.clip(f_out, 0.0, None)
+            out_weight[g] = float(np.sum(f_out / eta_out))
+            out_mass[g] = float(np.sum(f_out))
+            if not np.allclose(eta_out[f_out > 0.0], 1.0):
+                eff_mapped[g] = True
+        eff_mapped |= _default_mapped(eff_per_col, sector_indices)
+        if eff_missing:
+            warnings.warn(
+                "Phase 2 QP -- no efficiency factor for non-zero fraction(s) "
+                f"{eff_missing}; treating eta = 1 for these columns."
+            )
+        f_default, out_share_default = fracs_to_consumption_shares(
+            f_default_frac, eff_per_col, sector_indices,
+            mapped=eff_mapped, out_weight=out_weight, out_mass=out_mass,
+        )
+
     return {
         "columns":           columns,
         "A":                 A,
         "b":                 b,
         "f_default":         f_default,
+        "f_default_frac":    f_default_frac,
+        "eff_per_col":       eff_per_col,
+        "eff_mapped":        eff_mapped,
+        "out_share_default": out_share_default,
+        "frac_mass":         frac_mass,
         "lb_per_col":        lb_per_col,
         "ub_per_col":        ub_per_col,
         "sector_indices":    sector_indices,
@@ -543,6 +784,11 @@ def solve_phase2_qp(
     sector_group_ids: Optional[List[int]] = None,
     missing_per_group: Optional[Dict[int, List[str]]] = None,
     simplex_mode: str = SIMPLEX_MODE_FULL,
+    eff_per_col: Optional[np.ndarray] = None,
+    f_default_frac: Optional[np.ndarray] = None,
+    eff_mapped: Optional[np.ndarray] = None,
+    out_share_default: Optional[np.ndarray] = None,
+    frac_mass: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Solve the Phase-2 QP.
 
@@ -554,20 +800,40 @@ def solve_phase2_qp(
     sector_indices : list of arrays    column indices per simplex group
     gamma          : float             regularisation weight
     enforce_varspec_bounds : bool
-        When True, add per-column scale-factor bounds taken from VariableSpec:
-            f[j] >= lb_per_col[j] * f_default[j]
-            f[j] <= ub_per_col[j] * f_default[j]
-        These are the same bounds LHS uses for sampling, so calibration and
-        sensitivity stay coherent. Default False (the v2 plan as written
-        relies on `gamma` alone).
+        When True, add per-column scale-factor bounds taken from VariableSpec
+        on the *fractions* (the knob LHS samples):
+            frac[j] >= lb_per_col[j] * frac_default[j]
+            frac[j] <= ub_per_col[j] * frac_default[j]
+        For groups solved in consumption-share space (eff_mapped) the
+        fraction is frac_j = eta_j s_j F_g / sum_k eta_k s_k, so each bound
+        is imposed as the linear constraint
+            eta_j s_j F_g  >=  lb_j frac_default_j * sum_k eta_k s_k
+        (same for ub), which is exact. A column whose default is 0 is pinned
+        to 0: a multiplicative knob cannot lift it, and ub = inf would
+        otherwise give inf * 0 = NaN. Default False (gamma alone restrains
+        movement).
     lb_per_col, ub_per_col : ndarray (n,) | None
         Per-column scale factors. Required when `enforce_varspec_bounds` is
         True. Build them with `build_qp_inputs`, which pulls them from the
         VariableSpec attached to each frac column.
+    eff_per_col, f_default_frac, eff_mapped, out_share_default, frac_mass
+        The efficiency-correction outputs of build_qp_inputs (see its
+        docstring). Omit all of them when `f_default` holds plain fractions.
+
+    Constraints per simplex group g (idx = its QP columns):
+        full_simplex                : sum s[idx] = 1
+        partial_sum, not eff_mapped : sum s[idx] = sum s_default[idx]
+        partial_sum, eff_mapped     : sum_j s_j (1 + o_g eta_j / T_g)
+                                        = sum s_default[idx] + o_g
+            with o_g = out_share_default[g] and T_g = sum eta s_default[idx].
+            This keeps the fraction sum of the slice fixed (siblings outside
+            the QP keep their fractions) while letting the consumption
+            denominator move, so A @ s stays the model's consumption share.
 
     Returns
     -------
-    ndarray (n,)  optimised fraction vector
+    ndarray (n,)  optimised vector, in the same space as `f_default`
+                  (map eff_mapped groups back with consumption_shares_to_fracs)
 
     Raises
     ------
@@ -598,21 +864,38 @@ def solve_phase2_qp(
         cp.sum_squares(A @ f - b)
         + gamma * cp.sum_squares(f - f_default)
     )
+    G = len(sector_indices)
+    eff = np.ones(n) if eff_per_col is None else np.asarray(eff_per_col, float)
+    mapped = (np.zeros(G, dtype=bool) if eff_mapped is None
+              else np.asarray(eff_mapped, dtype=bool))
+    out_share = (np.zeros(G) if out_share_default is None
+                 else np.asarray(out_share_default, float))
+    f_ref = f_default if f_default_frac is None else np.asarray(f_default_frac, float)
+    if frac_mass is None:
+        frac_mass = np.array([
+            1.0 if simplex_mode == SIMPLEX_MODE_FULL else float(np.sum(f_ref[idx]))
+            for idx in sector_indices
+        ])
+
     constraints = [f >= 0]
-    for idx in sector_indices:
+    for g, idx in enumerate(sector_indices):
         if len(idx) == 0:
             continue
         # full_simplex: classic sum-to-1 over the entire simplex (only
         # safe when build_qp_inputs expanded to include all siblings).
-        # partial_sum: preserve f_default's partial sum over the subset;
-        # downstream Aitchison renormalisation restores sum-to-1 across
-        # the full simplex.
-        rhs = (
-            1.0
-            if simplex_mode == SIMPLEX_MODE_FULL
-            else float(np.sum(f_default[idx]))
-        )
-        constraints.append(cp.sum(f[idx]) == rhs)
+        # partial_sum: preserve the subset's partial sum, so siblings
+        # outside the QP keep their fractions; for consumption-share groups
+        # with mass outside the QP the sum is weighted (docstring above).
+        if simplex_mode == SIMPLEX_MODE_FULL:
+            constraints.append(cp.sum(f[idx]) == 1.0)
+            continue
+        T_d = float(eff[idx] @ f_default[idx])
+        if mapped[g] and out_share[g] > 0.0 and T_d > 0.0:
+            coef = 1.0 + out_share[g] * eff[idx] / T_d
+            rhs = float(np.sum(f_default[idx])) + out_share[g]
+            constraints.append(coef @ f[idx] == rhs)
+        else:
+            constraints.append(cp.sum(f[idx]) == float(np.sum(f_default[idx])))
 
     if enforce_varspec_bounds:
         if lb_per_col is None or ub_per_col is None:
@@ -625,11 +908,33 @@ def solve_phase2_qp(
                 f"lb_per_col/ub_per_col length mismatch: expected {n}, got "
                 f"{len(lb_per_col)}/{len(ub_per_col)}."
             )
-        constraints.append(f >= lb_per_col * f_default)
-        constraints.append(f <= ub_per_col * f_default)
+        # Bounds in fraction space: lo/hi are absolute fraction bounds.
+        # Zero-default columns get hi = 0 (pinned); ub = inf gives no hi.
+        lo = lb_per_col * f_ref
+        has_hi = (f_ref <= 0.0) | np.isfinite(ub_per_col)
+        with np.errstate(invalid="ignore"):
+            hi = np.where(f_ref > 0.0, ub_per_col * f_ref, 0.0)
+        in_mapped = np.zeros(n, dtype=bool)
+        for g, idx in enumerate(sector_indices):
+            if len(idx) == 0 or not mapped[g]:
+                continue
+            in_mapped[idx] = True
+            # frac_j = eta_j s_j F_g / T, T = sum_k eta_k s_k (linear in s)
+            T = eff[idx] @ f[idx]
+            scaled = cp.multiply(eff[idx] * frac_mass[g], f[idx])
+            constraints.append(scaled >= lo[idx] * T)
+            u = has_hi[idx]
+            if u.any():
+                constraints.append(scaled[np.where(u)[0]] <= hi[idx][u] * T)
+        plain = np.where(~in_mapped)[0]
+        if len(plain):
+            constraints.append(f[plain] >= lo[plain])
+            u = plain[has_hi[plain]]
+            if len(u):
+                constraints.append(f[u] <= hi[u])
 
         reasons = _diagnose_bound_infeasibility(
-            f_default, lb_per_col, ub_per_col, sector_indices,
+            f_ref, lb_per_col, ub_per_col, sector_indices,
             columns=columns,
             sector_group_ids=sector_group_ids,
             missing_per_group=missing_per_group,
@@ -642,13 +947,12 @@ def solve_phase2_qp(
                 "simplex constraints — no feasible point exists, regardless "
                 "of the IEA targets or gamma. Reasons:\n  - "
                 + bullets
-                + "\n\nNote: the QP only enforces sum=1 over the *eligible* "
-                "columns in each simplex group (those whose siblings have IEA "
-                "targets). If f_default sums to less than 1 in that slice, "
-                "the constraint is asking the bounded fractions to fill the "
-                "gap. Either widen lb/ub for the offending columns, or "
-                "revisit the eligibility filter in build_qp_inputs() so the "
-                "constraint matches the data."
+                + "\n\nNote: in full_simplex mode each group must sum to 1 "
+                "over all its registry siblings; if the input fractions "
+                "already sum to less (or more), the bounded fractions must "
+                "close the gap. Zero-default fractions are pinned at 0 and "
+                "add nothing. Either widen lb/ub for the offending columns, "
+                "fix the input file, or use simplex_mode='partial_sum'."
             )
 
     problem = cp.Problem(objective, constraints)

@@ -101,6 +101,7 @@ from sisepuede.calibration._simplex_registry import SimplexRegistry
 from sisepuede.calibration.qp_phase2 import (
     apply_qp_solution,
     build_qp_inputs,
+    consumption_shares_to_fracs,
     solve_phase2_qp,
 )
 
@@ -821,8 +822,14 @@ class Calibrator:
         When `enforce_varspec_bounds` is True, the QP additionally constrains
         each fraction to ``[lb * f_default, ub * f_default]`` using the
         VariableSpec bounds attached to each frac column (the same bounds
-        LHS uses). Default False keeps the v2-as-planned behaviour with
-        gamma as the only parameter restraining movement.
+        LHS uses); zero-default fractions are pinned at 0. Default False
+        keeps the v2-as-planned behaviour with gamma as the only parameter
+        restraining movement.
+
+        INDUSTRY columns are solved as shares of fuel consumption, not of
+        useful energy (qp_phase2 "Efficiency correction"), and mapped back
+        to fractions before write-back. This holds in both simplex modes
+        and with bounds on.
         """
         log: List[dict] = []
 
@@ -885,11 +892,25 @@ class Calibrator:
             sector_group_ids       = qp["sector_group_ids"],
             missing_per_group      = qp["missing_per_group"],
             simplex_mode           = simplex_mode,
+            eff_per_col            = qp["eff_per_col"],
+            f_default_frac         = qp["f_default_frac"],
+            eff_mapped             = qp["eff_mapped"],
+            out_share_default      = qp["out_share_default"],
+            frac_mass              = qp["frac_mass"],
         )
 
         # 4. Diagnostics: predicted residual at the solution ──────────────
+        # Both in the QP's own space (consumption shares for INDUSTRY).
         residual_pre  = float(np.linalg.norm(qp["A"] @ qp["f_default"] - qp["b"]))
         residual_post = float(np.linalg.norm(qp["A"] @ f_solved        - qp["b"]))
+
+        # 4b. Back to fractions of useful energy for write-back. The QP
+        # solved INDUSTRY columns as consumption shares (see
+        # qp_phase2 "Efficiency correction"); identity elsewhere.
+        f_solved_frac = consumption_shares_to_fracs(
+            f_solved, qp["eff_per_col"], qp["sector_indices"],
+            frac_mass = qp["frac_mass"], mapped = qp["eff_mapped"],
+        )
         log.append({
             "phase":                  2,
             "status":                 "qp_solved",
@@ -905,8 +926,8 @@ class Calibrator:
         df_calibrated, apply_log = apply_qp_solution(
             df_in            = df_in,
             columns          = qp["columns"],
-            f_solved         = f_solved,
-            f_default        = qp["f_default"],
+            f_solved         = f_solved_frac,
+            f_default        = qp["f_default_frac"],
             plan             = plan,
             simplex_registry = self.simplex_registry,
         )
