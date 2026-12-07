@@ -143,9 +143,10 @@ def _build_energy_input_frame(
     model_attributes,
     verbose: bool,
 ) -> pd.DataFrame:
-    """Run AFOLU + IPPU, merge their outputs, fill any residual NaNs, and
-    zero out capacity-investment ceilings so NemoMod cannot build new
-    plants during historical calibration."""
+    """Run AFOLU + IPPU, merge their outputs, fill any residual NaNs,
+    then boost CapitalCost on pp_* and st_* technologies so NemoMod's
+    LP objective strongly prefers dispatching existing ResidualCapacity
+    over building new plants during historical calibration."""
     model_afolu = AFOLU(model_attributes)
     model_ippu  = IPPU(model_attributes)
 
@@ -163,8 +164,95 @@ def _build_energy_input_frame(
         df_input_energy = df_input_energy.ffill().bfill().fillna(0.0)
         _vprint(verbose, f"Filled {nan_count} NaN values in df_input_energy.")
 
+    df_input_energy = _boost_capital_cost_for_calibration(df_input_energy, verbose)
+
     _vprint(verbose, f"df_input_energy shape: {df_input_energy.shape}\n")
     return df_input_energy
+
+
+# Scale factor applied uniformly to CapitalCost on pp_* and st_* techs
+# during calibration: makes new builds strongly unattractive in NemoMod's
+# LP objective relative to dispatching existing ResidualCapacity. 
+#
+# Uniform (same factor across every pp_/st_ tech) so relative cost
+# ordering is preserved: if the LP is forced to build to meet demand,
+# it still picks the cheapest option. 1.0 disables the boost; set
+# higher for a stricter "stay close to historical fleet" preference.
+_CALIBRATION_CAPITAL_COST_MULTIPLIER = 100.0
+
+
+def _capital_cost_columns(df: pd.DataFrame) -> List[str]:
+    """Return the pp_* and st_* CapitalCost column names present in `df`."""
+    prefix_entc = "nemomod_entc_capital_cost_pp_"
+    prefix_enst = "nemomod_enst_capital_cost_st_"
+    return [c for c in df.columns
+            if c.startswith(prefix_entc) or c.startswith(prefix_enst)]
+
+
+def _boost_capital_cost_for_calibration(
+    df: pd.DataFrame,
+    verbose: bool,
+) -> pd.DataFrame:
+    """Multiply CapitalCost input columns on pp_* and st_* technologies
+    by `_CALIBRATION_CAPITAL_COST_MULTIPLIER`.
+
+    Paired with `_restore_capital_cost_from_raw`, which puts the
+    original values back on the frame that gets saved to the deliverable
+    CSV. So the boost is in-memory only during calibration; the
+    deliverable has un-boosted CapitalCost.
+    """
+    if _CALIBRATION_CAPITAL_COST_MULTIPLIER == 1.0:
+        return df
+    cols = _capital_cost_columns(df)
+    if not cols:
+        return df
+    df = df.copy()
+    df[cols] *= _CALIBRATION_CAPITAL_COST_MULTIPLIER
+    _vprint(verbose,
+        f"Boosted CapitalCost x{_CALIBRATION_CAPITAL_COST_MULTIPLIER:g} on "
+        f"{len(cols)} pp_ and st_ technologies so NemoMod's LP prefers "
+        f"dispatching existing capacity (minimize-new-investment via "
+        f"objective). Reversed in _restore_capital_cost_from_raw before "
+        f"the calibrated CSV is written."
+    )
+    return df
+
+
+def _restore_capital_cost_from_raw(
+    df_out: pd.DataFrame,
+    df_raw: pd.DataFrame,
+    verbose: bool,
+) -> pd.DataFrame:
+    """Overwrite pp_* and st_* CapitalCost columns in `df_out` with the
+    original values from `df_raw` (the raw unmodified input CSV), so the
+    saved deliverable does not carry the calibration-only CapitalCost
+    boost. Assumes `df_out` and `df_raw` have the same `year` column in
+    the same order (true for the calibration pipeline, where both pass
+    through _load_inputs' iea_year_limit filter without reordering).
+    """
+    if _CALIBRATION_CAPITAL_COST_MULTIPLIER == 1.0:
+        return df_out
+    cols = [c for c in _capital_cost_columns(df_out) if c in df_raw.columns]
+    if not cols:
+        return df_out
+    if ("year" not in df_out.columns or "year" not in df_raw.columns
+            or not df_out["year"].reset_index(drop=True)
+                .equals(df_raw["year"].reset_index(drop=True))):
+        _vprint(verbose,
+            "Could not restore un-boosted CapitalCost: df_out and df_raw "
+            "do not share identical 'year' columns. Saved CSV will carry "
+            f"CapitalCost x{_CALIBRATION_CAPITAL_COST_MULTIPLIER:g}; "
+            "divide those columns by the multiplier post-hoc if needed."
+        )
+        return df_out
+    df_out = df_out.copy()
+    df_out[cols] = df_raw[cols].to_numpy()
+    _vprint(verbose,
+        f"Restored original CapitalCost on {len(cols)} pp_ and st_ "
+        f"columns before saving the calibrated CSV (removes the "
+        f"calibration-only x{_CALIBRATION_CAPITAL_COST_MULTIPLIER:g} boost)."
+    )
+    return df_out
 
 
 def _run_energy_model(
@@ -373,6 +461,12 @@ def _save_calibrated_inputs(
     original_cols      = df_input.columns.tolist()
     cols_in_calibrated = [c for c in original_cols if c in df_calibrated.columns]
     df_calibrated_out  = df_calibrated[cols_in_calibrated].copy()
+
+    # Restore pp_* and st_* CapitalCost columns from the raw input so the
+    # saved deliverable carries the original (un-boosted) values.
+    df_calibrated_out = _restore_capital_cost_from_raw(
+        df_calibrated_out, df_input, verbose,
+    )
 
     t = _tag_suffix(tag)
     stem = f"input_data_{iso_country.lower()}_calibrated_{target_year}{t}"
