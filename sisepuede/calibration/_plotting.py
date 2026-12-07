@@ -1,4 +1,5 @@
 
+import os
 import matplotlib.pyplot as plt
 import pandas as pd
 import numpy as np
@@ -26,6 +27,37 @@ PRIMARY_TARGETS = [
     ("AGRICULT",  "AGRICULT"),
     ("INDUSTRY",  "INDUSTRY"),
 ]
+
+
+def _in_notebook() -> bool:
+    """True inside a Jupyter/IPython kernel (plots render inline there)."""
+    try:
+        from IPython import get_ipython
+        ip = get_ipython()
+        return ip is not None and "IPKernelApp" in ip.config
+    except Exception:
+        return False
+
+
+def _show_plots() -> bool:
+    """Whether calibration plots are displayed, not just saved.
+
+    Default: only in a notebook. CLI / script runs save to plots/ and close
+    the figure, so no window opens and the run never waits on one.
+    Override with SISEPUEDE_SHOW_PLOTS=1 (always show) or =0 (never show).
+    """
+    env = os.environ.get("SISEPUEDE_SHOW_PLOTS")
+    if env is not None:
+        return env.strip().lower() in ("1", "true", "yes", "on")
+    return _in_notebook()
+
+
+def _show_or_close(fig) -> None:
+    """Display `fig` (see _show_plots), otherwise close it to free memory."""
+    if _show_plots():
+        plt.show()
+    else:
+        plt.close(fig)
 
 
 def _maybe_save(fig, savepath: Optional[str]) -> None:
@@ -205,7 +237,7 @@ def plot_before_after_time_series(
     )
     fig.tight_layout()
     _maybe_save(fig, savepath)
-    plt.show()
+    _show_or_close(fig)
 
 
 def plot_before_after_bar(
@@ -305,7 +337,7 @@ def plot_before_after_bar(
     ax.legend()
     fig.tight_layout()
     _maybe_save(fig, savepath)
-    plt.show()
+    _show_or_close(fig)
 
 
 def plot_before_after_discrepancy_bar(
@@ -385,7 +417,7 @@ def plot_before_after_discrepancy_bar(
     ax.legend()
     fig.tight_layout()
     _maybe_save(fig, savepath)
-    plt.show()
+    _show_or_close(fig)
 
 
 def plot_baseline_discrepancy_bar(
@@ -462,7 +494,7 @@ def plot_baseline_discrepancy_bar(
     ax.legend(fontsize=8)
     fig.tight_layout()
     _maybe_save(fig, savepath)
-    plt.show()
+    _show_or_close(fig)
 
 
 def _plot_detailed_single(
@@ -648,7 +680,7 @@ def plot_observation_comparisons(
     fig.suptitle(suptitle, fontsize=12, y=y_supt)
     plt.tight_layout()
     _maybe_save(fig, savepath)
-    plt.show()
+    _show_or_close(fig)
 
 
 def plot_metric_bar(
@@ -731,4 +763,4 @@ def plot_metric_bar(
 
     plt.tight_layout()
     _maybe_save(fig, savepath)
-    plt.show()
+    _show_or_close(fig)
