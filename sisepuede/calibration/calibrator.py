@@ -842,7 +842,10 @@ class Calibrator:
         INDUSTRY columns are solved as shares of fuel consumption, not of
         useful energy (qp_phase2 "Efficiency correction"), and mapped back
         to fractions before write-back. This holds in both simplex modes
-        and with bounds on.
+        and with bounds on. RESIDENT / COMMPUB columns are solved as shares
+        of heat consumption, with appliance electricity held as a constant
+        (qp_phase2 "Heat correction"); a category with no usable heat view
+        is left out and its fractions are unchanged.
         """
         log: List[dict] = []
 
@@ -863,6 +866,18 @@ class Calibrator:
             simplex_mode     = simplex_mode,
         )
         log.extend(qp["skipped"])
+
+        for bal, view in (qp.get("scoe_views") or {}).items():
+            log.append({"phase": 2, "status": f"scoe_heat_view_{view['status']}",
+                        "target": (bal, bal),
+                        **{k: (round(float(v), 6) if isinstance(v, float) else v)
+                           for k, v in view.items() if k != "status"}})
+            if view["status"] == "corrected":
+                print(f"    {bal}: heat fuels are {view['heat_share']:.1%} of "
+                      f"consumption, appliance electricity held fixed.")
+            else:
+                print(f"    {bal}: heat fractions left unchanged "
+                      f"({view['status']}).")
 
         zero_gids = sorted(qp.get("zero_gids") or ())
         if zero_gids:
