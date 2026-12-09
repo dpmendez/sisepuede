@@ -105,6 +105,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from sisepuede.manager.sisepuede_models import SISEPUEDEModels
 from sisepuede.calibration._df_helpers import attach_year_column
+from sisepuede.calibration._derived_outputs import add_inen_agriculture_fuel_consumption
 from sisepuede.calibration._simplex_registry import SimplexRegistry
 
 try:
@@ -719,7 +720,11 @@ class SensitivityRunner:
                 df_out = self.models.project(
                     self.df_baseline,
                 )
-            self._baseline_output = self._attach_year(df_out)
+            # Derived agriculture-by-fuel columns, so the INDUSTRY by-fuel
+            # crosswalk rows exclude agriculture as in v2 (_derived_outputs).
+            self._baseline_output = add_inen_agriculture_fuel_consumption(
+                self._attach_year(df_out), self.df_baseline,
+            )
             print(f"done ({time.time() - t0:.1f}s)")
         return self._baseline_output
 
@@ -777,7 +782,8 @@ class SensitivityRunner:
         Returns
         -------
         (df_out, df_comp)
-            df_out  : full model output with year column attached
+            df_out  : full model output with year column and the derived
+                      agriculture-by-fuel columns attached
             df_comp : output of IEACrosswalk.build_comparison() (all years)
         """
         if specs is not None:
@@ -796,7 +802,9 @@ class SensitivityRunner:
             df_out  = self.models.project(
                 df_in,
             )
-        df_out  = self._attach_year(df_out)
+        df_out  = add_inen_agriculture_fuel_consumption(
+            self._attach_year(df_out), df_in,
+        )
         df_ssp  = self.iea_crosswalk.aggregate_sisepuede(df_out)
         df_comp = self.iea_crosswalk.build_comparison(
             df_ssp, self.baseline_iea_long,
