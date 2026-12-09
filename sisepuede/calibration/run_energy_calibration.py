@@ -49,10 +49,10 @@ def _build_parser() -> argparse.ArgumentParser:
     # Calibration target
     p.add_argument("--country",        type=str, default="PER",
                    help="ISO-3 country code (default: PER).")
-    p.add_argument("--target-year",    type=int, default=2018,
-                   help="Calendar year to calibrate to (default: 2018).")
-    p.add_argument("--num-iterations", type=int, default=2,
-                   help="Number of Phase 1 + Phase 2 iterations (default: 2).")
+    p.add_argument("--target-year",    type=int, default=2022,
+                   help="Calendar year to calibrate to (default: 2022).")
+    p.add_argument("--num-iterations", type=int, default=3,
+                   help="Number of Phase 1 + Phase 2 iterations (default: 3).")
     p.add_argument("--cal-option",     type=int, default=3, choices=[0, 1, 2, 3, 4, 5],
                    help=(
                        "Calibration option. 0..4 are v1/v2 (see "
@@ -67,8 +67,8 @@ def _build_parser() -> argparse.ArgumentParser:
                        "Enforce VariableSpec scale-factor bounds on the fuel "
                        "fractions in the QP (cal-option in {3,4}). Zero-default "
                        "fractions are pinned at 0. Works with both "
-                       "--simplex-mode values and with the INDUSTRY efficiency "
-                       "correction."
+                       "--simplex-mode values and with the INDUSTRY "
+                       "efficiency and RESIDENT/COMMPUB heat corrections."
                    ))
     p.add_argument("--simplex-mode", type=str, default="full_simplex",
                    choices=["full_simplex", "partial_sum"],
@@ -104,10 +104,10 @@ def _build_parser() -> argparse.ArgumentParser:
     # Time window
     p.add_argument("--start-year",     type=int, default=2015,
                    help="First year of the comparison window (default: 2015).")
-    p.add_argument("--end-year",       type=int, default=2022,
-                   help="Last year of the comparison window (default: 2022).")
-    p.add_argument("--iea-year-limit", type=int, default=2022,
-                   help="Drop input rows beyond this year before calibrating (default: 2022).")
+    p.add_argument("--end-year",       type=int, default=2024,
+                   help="Last year of the comparison window (default: 2024).")
+    p.add_argument("--iea-year-limit", type=int, default=2070,
+                   help="Drop input rows beyond this year before calibrating (default: 2070).")
 
     # Paths. External locations fall back to env vars ($SISEPUEDE_INPUT,
     # $IEA_DATA_DIR, $SISEPUEDE_OUTPUT_DIR); if neither the flag nor the env
