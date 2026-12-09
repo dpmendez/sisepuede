@@ -104,6 +104,7 @@ from sisepuede.calibration.sensitivity import VariableSpec, apply_perturbations
 from sisepuede.calibration._simplex_registry import SimplexRegistry
 from sisepuede.calibration.qp_phase2 import (
     apply_qp_solution,
+    apply_scoe_appliance_solution,
     build_qp_inputs,
     consumption_shares_to_fracs,
     solve_phase2_qp,
@@ -166,9 +167,14 @@ class Calibrator:
         year_target: int,
         include_energy_production: bool = False,
         simplex_registry: Optional[SimplexRegistry] = None,
+        scoe_appliance_knob: bool = True,
     ) -> None:
 
         self.models                    = models
+        # Phase-2 QP: solve the RESIDENT / COMMPUB appliance-electricity
+        # share too (qp_phase2 build_qp_inputs step 8). Off = appliances
+        # are a constant in the QP.
+        self.scoe_appliance_knob       = scoe_appliance_knob
         self.crosswalk                 = crosswalk
         self.df_iea_long               = df_iea_long.copy()
         self.year_target               = year_target
@@ -843,9 +849,13 @@ class Calibrator:
         useful energy (qp_phase2 "Efficiency correction"), and mapped back
         to fractions before write-back. This holds in both simplex modes
         and with bounds on. RESIDENT / COMMPUB columns are solved as shares
-        of heat consumption, with appliance electricity held as a constant
-        (qp_phase2 "Heat correction"); a category with no usable heat view
-        is left out and its fractions are unchanged.
+        of sector consumption together with the appliance-electricity share
+        (qp_phase2 "Heat correction"), which is written back by rescaling
+        the category's appliance and heat consumpinit fields so the sector
+        total is unchanged (apply_scoe_appliance_solution). With
+        scoe_appliance_knob=False appliances are a constant instead. A
+        category with no usable heat view is left out and its fractions are
+        unchanged.
         """
         log: List[dict] = []
 
@@ -864,6 +874,7 @@ class Calibrator:
             iea_tj           = self._iea_tj,
             simplex_registry = self.simplex_registry,
             simplex_mode     = simplex_mode,
+            scoe_appliance_knob = self.scoe_appliance_knob,
         )
         log.extend(qp["skipped"])
 
@@ -873,8 +884,11 @@ class Calibrator:
                         **{k: (round(float(v), 6) if isinstance(v, float) else v)
                            for k, v in view.items() if k != "status"}})
             if view["status"] == "corrected":
+                app_msg = ("appliance share solved by the QP"
+                           if view.get("appliance_knob")
+                           else "appliance electricity held fixed")
                 print(f"    {bal}: heat fuels are {view['heat_share']:.1%} of "
-                      f"consumption, appliance electricity held fixed.")
+                      f"consumption, {app_msg}.")
             else:
                 print(f"    {bal}: heat fractions left unchanged "
                       f"({view['status']}).")
@@ -925,6 +939,7 @@ class Calibrator:
             eff_mapped             = qp["eff_mapped"],
             out_share_default      = qp["out_share_default"],
             frac_mass              = qp["frac_mass"],
+            free_cols              = list(qp["scoe_appliance_cols"].values()),
         )
 
         # 4. Diagnostics: predicted residual at the solution ──────────────
@@ -951,15 +966,34 @@ class Calibrator:
         })
 
         # 5. Apply solution to df_in ──────────────────────────────────────
+        # Fractions first (appliance pseudo-columns are not input fields),
+        # then the SCOE appliance shares, which read the new fractions.
+        app_cols = qp["scoe_appliance_cols"]
+        keep = [j for j in range(len(qp["columns"]))
+                if j not in set(app_cols.values())]
+        frac_columns = [qp["columns"][j] for j in keep]
         df_calibrated, apply_log = apply_qp_solution(
             df_in            = df_in,
-            columns          = qp["columns"],
-            f_solved         = f_solved_frac,
-            f_default        = qp["f_default_frac"],
+            columns          = frac_columns,
+            f_solved         = f_solved_frac[keep],
+            f_default        = qp["f_default_frac"][keep],
             plan             = plan,
             simplex_registry = self.simplex_registry,
         )
         log.extend(apply_log)
+        if app_cols:
+            df_calibrated, app_log = apply_scoe_appliance_solution(
+                df_calibrated, time_period, qp["scoe_views"],
+                {bal: float(f_solved[j]) for bal, j in app_cols.items()},
+            )
+            log.extend(app_log)
+            for r in app_log:
+                if r["status"] == "scoe_appliance_ok":
+                    print(f"    {r['target'][0]}: appliance share "
+                          f"{r['appliance_share_default']:.1%} -> "
+                          f"{r['appliance_share']:.1%} (appliance consumpinit "
+                          f"x{r['appliance_scale']:.3f}, heat consumpinit "
+                          f"x{r['heat_scale']:.3f}).")
 
         # 6. Post-condition: simplex sums still equal 1 ───────────────────
         # Any registry gid dropped as fully-zero by build_qp_inputs is
@@ -967,7 +1001,7 @@ class Calibrator:
         # rather than letting them trip the severe-cascade.
         self._verify_simplex_sums(
             df_calibrated,
-            touched_columns  = qp["columns"],
+            touched_columns  = frac_columns,
             log              = log,
             version          = "v2",
             ignore_group_ids = qp.get("zero_gids") or set(),

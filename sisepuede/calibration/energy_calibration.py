@@ -521,6 +521,7 @@ def energy_calibration(
     gamma:                  float = 100.0,
     enforce_varspec_bounds: bool = False,
     simplex_mode:           str = "full_simplex",
+    scoe_appliance_knob:    bool = True,
     consumption_lb:         Optional[float] = None,
     consumption_ub:         Optional[float] = None,
     verbose:                bool = True,
@@ -673,6 +674,7 @@ def energy_calibration(
             year_target                = target_year,
             surrogate_bundle           = surrogate_bundle,
             force_fingerprint_mismatch = v3_force_fp_mismatch,
+            scoe_appliance_knob        = scoe_appliance_knob,
         )
         df_calibrated, log = calibrator.calibrate(
             df_in                     = df_input_energy,
@@ -696,6 +698,7 @@ def energy_calibration(
             df_iea_long               = df_iea_raw,
             year_target               = target_year,
             include_energy_production = False,
+            scoe_appliance_knob       = scoe_appliance_knob,
         )
 
         df_calibrated, log = calibrator.calibrate(
@@ -760,6 +763,7 @@ def energy_calibration(
         "gamma":                  gamma,
         "enforce_varspec_bounds": enforce_varspec_bounds,
         "simplex_mode":           simplex_mode,
+        "scoe_appliance_knob":    scoe_appliance_knob,
         "consumption_lb":         consumption_lb,
         "consumption_ub":         consumption_ub,
         "start_year":             start_year,

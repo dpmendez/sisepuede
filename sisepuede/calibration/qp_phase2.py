@@ -88,6 +88,17 @@ heat fuel to measure kappa from, or whose kappa differs across fuels is
 left out of the QP (status skipped_scoe_*) and its fractions are unchanged:
 moving them cannot move its fuel mix the way the QP assumes.
 
+Appliance knob (default on). Appliance electricity is a placeholder in
+many inputs (consumpinit appliance = heat in MEX, PER, TZA). With
+scoe_appliance_knob the QP also solves the appliance share x = appliances
+/ T: heat columns become sector shares z_f = (1 - x) * heat share, an
+appliance pseudo-column holds x (A = T / E_S on ELECTR, eff 0), and the
+group's sum constraint becomes sum z + x = 1 (weighted form in
+partial_sum). apply_scoe_appliance_solution writes x back by rescaling the
+category's appliance and heat consumpinit fields so that, with the new
+heat fractions, appliances = x T and heat = (1 - x) T: the sector total
+Phase 1 matched is kept.
+
 Shares are always taken over the whole registry simplex. In partial_sum
 mode the siblings without IEA targets are not QP columns, so their
 weight enters as `out_weight`, and solve_phase2_qp replaces the plain
@@ -203,6 +214,15 @@ SCOE_TOTAL_FMT = "energy_consumption_scoe_{cat}"
 _SCOE_APPLIANCE_FUEL = "electricity"
 # Max relative spread of kappa across non-electric heat fuels.
 SCOE_KAPPA_RTOL = 1e-6
+# Per-category consumpinit fields: appliance electricity and useful heat.
+# Each category has one of each (per household for residential, per GDP
+# for commercial_municipal / other_se).
+SCOE_CONSUMPINIT_PREFIX = "consumpinit_scoe_"
+SCOE_APPLIANCE_SUFFIX_FMT = "_{cat}_elec_appliances"
+SCOE_HEAT_SUFFIX_FMT = "_{cat}_heat_energy"
+# Pseudo-column for the appliance knob (not an input field; see
+# build_qp_inputs step 8 and apply_scoe_appliance_solution).
+SCOE_APPLIANCE_COL_FMT = "__scoe_appliance_share_{balance}"
 
 
 ##########################
@@ -348,6 +368,11 @@ def scoe_heat_view(
         heat          H = kappa * sum (f / eta) over the whole heat simplex
         appliances    T - H
         heat_share    H / T
+        frac_sum      sum of the (clipped) heat fractions
+        useful_heat   kappa * frac_sum: heat consumption is
+                      useful_heat * sum(f / eta) / sum(f) for any fractions
+        appliance_fields, heat_fields
+                      consumpinit fields of this category in df_in
 
     Fractions are clipped at 0; a missing or non-positive efficiency is
     treated as 1 (build_qp_inputs warns about those).
@@ -363,7 +388,16 @@ def scoe_heat_view(
         view["status"] = "zero_total"
         return view
 
+    view["appliance_fields"] = [
+        c for c in df_in.columns if c.startswith(SCOE_CONSUMPINIT_PREFIX)
+        and c.endswith(SCOE_APPLIANCE_SUFFIX_FMT.format(cat=cat))
+    ]
+    view["heat_fields"] = [
+        c for c in df_in.columns if c.startswith(SCOE_CONSUMPINIT_PREFIX)
+        and c.endswith(SCOE_HEAT_SUFFIX_FMT.format(cat=cat))
+    ]
     weight_total = 0.0
+    frac_sum = 0.0
     kappas: List[float] = []
     weights: List[float] = []
     for c in df_in.columns:
@@ -371,6 +405,7 @@ def scoe_heat_view(
             continue
         fuel = c[len(prefix):]
         f = max(sum_fields_at_time_period(df_in, time_period, [c]), 0.0)
+        frac_sum += f
         e_field = eff_fmt.format(fuel=fuel)
         eta = (sum_fields_at_time_period(df_in, time_period, [e_field])
                if e_field in df_in.columns else 0.0)
@@ -394,7 +429,8 @@ def scoe_heat_view(
               if kappa != 0.0 else float("inf"))
     H = kappa * weight_total
     view.update(kappa=kappa, kappa_spread=spread, heat=H,
-                appliances=T - H, heat_share=H / T)
+                appliances=T - H, heat_share=H / T,
+                frac_sum=frac_sum, useful_heat=kappa * frac_sum)
     if kappa <= 0.0:
         view["status"] = "nonpositive_heat"
     elif spread > SCOE_KAPPA_RTOL:
@@ -510,6 +546,7 @@ def build_qp_inputs(
     simplex_registry: SimplexRegistry,
     simplex_mode: str = SIMPLEX_MODE_FULL,
     efficiency_correction: bool = True,
+    scoe_appliance_knob: bool = True,
 ) -> Dict[str, object]:
     """Build the matrices and vectors for the Phase-2 QP.
 
@@ -551,10 +588,22 @@ def build_qp_inputs(
                                                 (empty when efficiency_correction
                                                 is off)
 
+        scoe_appliance_cols : Dict[str, int]   per SCOE balance with the
+                                                appliance knob, the index of its
+                                                appliance-share pseudo-column
+                                                (SCOE_APPLIANCE_COL_FMT; eff 0;
+                                                not an input field -- see
+                                                apply_scoe_appliance_solution)
+
     With efficiency_correction on, SCOE balances get the heat correction
-    (module docstring): their A entries are H / E_S, b for ELECTR is
-    reduced by appliances / E_S, and a category scoe_heat_view() does not
-    mark "corrected" is skipped (status "skipped_scoe_<reason>").
+    (module docstring), and a category scoe_heat_view() does not mark
+    "corrected" is skipped (status "skipped_scoe_<reason>"). With
+    scoe_appliance_knob on (default) and appliances > 0, the appliance
+    share of the sector is a QP variable: heat columns are sector shares
+    (heat share x heat_share), the pseudo-column holds appliances / T with
+    A = T / E_S on ELECTR, and the group's sum constraint covers both.
+    Otherwise appliances are a constant: A entries are H / E_S and b for
+    ELECTR is reduced by appliances / E_S.
     """
     # 1. Pre-pass: identify registry gids whose entire simplex has zero
     # mass at this time_period. With no mass anywhere in the slice there
@@ -675,6 +724,7 @@ def build_qp_inputs(
             "lb_per_col": np.zeros((0,)), "ub_per_col": np.zeros((0,)),
             "sector_indices": [], "target_keys": [], "skipped": skipped,
             "zero_gids": zero_gids, "scoe_views": scoe_views,
+            "scoe_appliance_cols": {},
         }
 
     # 2. Column ordering: union of all eligible columns, deduped ───────────
@@ -795,6 +845,7 @@ def build_qp_inputs(
     # (out_weight / out_mass), and the solver adds a constraint that keeps
     # them untouched.
     G = len(sector_indices)
+    scoe_appliance_cols: Dict[str, int] = {}
     f_default_frac = f_default.copy()
     eff_per_col = np.ones(n)
     eff_mapped = np.zeros(G, dtype=bool)
@@ -844,7 +895,14 @@ def build_qp_inputs(
         # Shares of heat consumption sum to 1 over the whole simplex (the
         # input fractions need not: the model normalises them). A entries
         # become H / E_S and appliances / E_S leaves the ELECTR target.
+        # With the appliance knob the heat columns are instead *sector*
+        # shares (heat share x H/T), A keeps T / E_S, and a pseudo-column
+        # for the appliance share (appliances / T) joins the group: its
+        # eff is 0, so the solver's sum constraint (plain or weighted)
+        # becomes sum(heat sector shares) + appliance share = 1 and the
+        # inverse map gives it no fraction.
         elec_iea = FUEL_SUFFIX_TO_IEA[_SCOE_APPLIANCE_FUEL]
+        pending_app: List[Tuple[int, str]] = []
         for g, bal in scoe_groups.items():
             idx = sector_indices[g]
             mass = float(f_default[idx].sum() + out_share_default[g])
@@ -852,11 +910,50 @@ def build_qp_inputs(
                 f_default[idx] = f_default[idx] / mass
                 out_share_default[g] = out_share_default[g] / mass
             view = scoe_views[bal]
+            h = view["heat"] / view["total"]
             rows = [k for k, (bb, _) in enumerate(target_keys) if bb == bal]
+            use_knob = (
+                scoe_appliance_knob and view["appliances"] > 0.0
+                and any(sum_fields_at_time_period(df_in, time_period, [c]) > 0.0
+                        for c in view["appliance_fields"])
+            )
+            view["appliance_knob"] = bool(use_knob)
+            if use_knob:
+                f_default[idx] = f_default[idx] * h
+                out_share_default[g] = out_share_default[g] * h
+                pending_app.append((g, bal))
+                continue
             for k in rows:
-                A[k, idx] *= view["heat"] / view["total"]
+                A[k, idx] *= h
                 if target_keys[k][1] == elec_iea:
                     b[k] -= view["appliances"] / row_sector_total[k]
+
+        # Append the appliance pseudo-columns. Bounds come from the
+        # VariableSpec of the category's appliance consumpinit field (the
+        # Phase-1 knob): the share x scales that field by x / x_default.
+        field_spec: Dict[str, VariableSpec] = {}
+        for grp in getattr(plan, "groups", []):
+            for sp in grp.specs:
+                field_spec.setdefault(sp.column, sp)
+        for g, bal in pending_app:
+            view = scoe_views[bal]
+            j = len(columns)
+            columns.append(SCOE_APPLIANCE_COL_FMT.format(balance=bal))
+            col_a = np.zeros((A.shape[0], 1))
+            for k, (bb, prod) in enumerate(target_keys):
+                if bb == bal and prod == elec_iea:
+                    col_a[k, 0] = view["total"] / row_sector_total[k]
+            A = np.hstack([A, col_a])
+            x_def = view["appliances"] / view["total"]
+            f_default = np.append(f_default, x_def)
+            f_default_frac = np.append(f_default_frac, x_def)
+            eff_per_col = np.append(eff_per_col, 0.0)
+            sp = next((field_spec[c] for c in view["appliance_fields"]
+                       if c in field_spec), None)
+            lb_per_col = np.append(lb_per_col, sp.lb if sp is not None else 0.0)
+            ub_per_col = np.append(ub_per_col, sp.ub if sp is not None else float("inf"))
+            sector_indices[g] = np.append(sector_indices[g], j)
+            scoe_appliance_cols[bal] = j
 
     return {
         "columns":           columns,
@@ -877,6 +974,7 @@ def build_qp_inputs(
         "skipped":           skipped,
         "zero_gids":         zero_gids,
         "scoe_views":        scoe_views,
+        "scoe_appliance_cols": scoe_appliance_cols,
     }
 
 
@@ -992,6 +1090,7 @@ def solve_phase2_qp(
     eff_mapped: Optional[np.ndarray] = None,
     out_share_default: Optional[np.ndarray] = None,
     frac_mass: Optional[np.ndarray] = None,
+    free_cols: Optional[List[int]] = None,
 ) -> np.ndarray:
     """Solve the Phase-2 QP.
 
@@ -1022,6 +1121,12 @@ def solve_phase2_qp(
     eff_per_col, f_default_frac, eff_mapped, out_share_default, frac_mass
         The efficiency-correction outputs of build_qp_inputs (see its
         docstring). Omit all of them when `f_default` holds plain fractions.
+    free_cols : list of int | None
+        Columns that sit in a simplex group's sum constraint but are not
+        fractions (the SCOE appliance shares, build_qp_inputs
+        "scoe_appliance_cols"; eff 0). With bounds on they get a plain box
+        lb_j * f_default_j <= x_j <= ub_j * f_default_j and are left out of
+        the fraction bounds and the bound diagnostic.
 
     Constraints per simplex group g (idx = its QP columns):
         full_simplex                : sum s[idx] = 1
@@ -1117,18 +1222,23 @@ def solve_phase2_qp(
         has_hi = (f_ref <= 0.0) | np.isfinite(ub_per_col)
         with np.errstate(invalid="ignore"):
             hi = np.where(f_ref > 0.0, ub_per_col * f_ref, 0.0)
+        is_free = np.zeros(n, dtype=bool)
+        if free_cols:
+            is_free[list(free_cols)] = True
         in_mapped = np.zeros(n, dtype=bool)
         for g, idx in enumerate(sector_indices):
             if len(idx) == 0 or not mapped[g]:
                 continue
-            in_mapped[idx] = True
-            # frac_j = eta_j s_j F_g / T, T = sum_k eta_k s_k (linear in s)
+            fr = idx[~is_free[idx]]
+            in_mapped[fr] = True
+            # frac_j = eta_j s_j F_g / T, T = sum_k eta_k s_k (linear in s;
+            # free columns have eta 0 and drop out of T)
             T = eff[idx] @ f[idx]
-            scaled = cp.multiply(eff[idx] * frac_mass[g], f[idx])
-            constraints.append(scaled >= lo[idx] * T)
-            u = has_hi[idx]
+            scaled = cp.multiply(eff[fr] * frac_mass[g], f[fr])
+            constraints.append(scaled >= lo[fr] * T)
+            u = has_hi[fr]
             if u.any():
-                constraints.append(scaled[np.where(u)[0]] <= hi[idx][u] * T)
+                constraints.append(scaled[np.where(u)[0]] <= hi[fr][u] * T)
         plain = np.where(~in_mapped)[0]
         if len(plain):
             constraints.append(f[plain] >= lo[plain])
@@ -1137,7 +1247,8 @@ def solve_phase2_qp(
                 constraints.append(f[u] <= hi[u])
 
         reasons = _diagnose_bound_infeasibility(
-            f_ref, lb_per_col, ub_per_col, sector_indices,
+            f_ref, lb_per_col, ub_per_col,
+            [idx[~is_free[idx]] for idx in sector_indices],
             columns=columns,
             sector_group_ids=sector_group_ids,
             missing_per_group=missing_per_group,
@@ -1258,3 +1369,69 @@ def apply_qp_solution(
         simplex_registry=simplex_registry,
     )
     return df_out, log
+
+
+def apply_scoe_appliance_solution(
+    df_in: pd.DataFrame,
+    time_period: int,
+    scoe_views: Dict[str, dict],
+    appliance_share: Dict[str, float],
+    zero_tol: float = 1e-12,
+) -> Tuple[pd.DataFrame, List[dict]]:
+    """Write the SCOE appliance-share solution back to consumpinit.
+
+    Call on the frame that already holds the QP's heat fractions (after
+    apply_qp_solution). For each balance with solved appliance share x
+    (of the sector total T the view was measured at):
+
+        heat consumption with the new fractions
+            H' = useful_heat * sum(f / eta) / sum(f)
+        appliance scale  a = x T / appliances
+        heat scale       b = (1 - x) T / H'
+
+    Every appliance consumpinit field of the category is multiplied by a and
+    every heat consumpinit field by b, at all time periods. Both outputs are
+    linear in their consumpinit (only its first-period value enters,
+    times growth and drivers; EnergyConsumption.project_scoe), so the next
+    model run gives appliances = x T and heat = (1 - x) T: the sector total
+    is kept and the appliance share is x.
+
+    Returns the updated frame and a per-balance log.
+    """
+    df = df_in.copy()
+    log: List[dict] = []
+    for bal, x in appliance_share.items():
+        view = scoe_views[bal]
+        prefix = _BALANCE_TO_PATTERNS[bal]["frac_prefix"]
+        eff_fmt = _EFFICIENCY_FIELD_FMT[bal]
+        num = den = 0.0
+        for c in df.columns:
+            if not c.startswith(prefix):
+                continue
+            f = max(sum_fields_at_time_period(df, time_period, [c]), 0.0)
+            e_field = eff_fmt.format(fuel=c[len(prefix):])
+            eta = (sum_fields_at_time_period(df, time_period, [e_field])
+                   if e_field in df.columns else 0.0)
+            num += f / (eta if eta > 0.0 else 1.0)
+            den += f
+        T = float(view["total"])
+        app = float(view["appliances"])
+        x = float(np.clip(x, 0.0, 1.0))
+        H_new = float(view["useful_heat"]) * num / den if den > 0.0 else 0.0
+        rec = {"phase": 2, "target": (bal, bal), "appliance_share_default": app / T,
+               "appliance_share": x}
+        if app <= zero_tol or H_new <= zero_tol:
+            rec["status"] = "scoe_appliance_skipped"
+            log.append(rec)
+            continue
+        a = x * T / app
+        b_heat = (1.0 - x) * T / H_new
+        for c in view["appliance_fields"]:
+            df[c] = df[c] * a
+        for c in view["heat_fields"]:
+            df[c] = df[c] * b_heat
+        rec.update(status="scoe_appliance_ok", appliance_scale=a, heat_scale=b_heat,
+                   appliance_fields=list(view["appliance_fields"]),
+                   heat_fields=list(view["heat_fields"]))
+        log.append(rec)
+    return df, log

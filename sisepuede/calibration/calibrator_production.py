@@ -70,6 +70,7 @@ class ProductionCalibrator:
         year_target:                int,
         surrogate_bundle:           Dict[str, Any],
         force_fingerprint_mismatch: bool = False,
+        scoe_appliance_knob:        bool = True,
     ) -> None:
         self.models                     = models
         self.crosswalk                  = crosswalk
@@ -99,6 +100,7 @@ class ProductionCalibrator:
             df_iea_long,
             year_target,
             include_energy_production=False,
+            scoe_appliance_knob=scoe_appliance_knob,
         )
 
     # ------------------------------------------------------------------

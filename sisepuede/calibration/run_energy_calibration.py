@@ -80,6 +80,18 @@ def _build_parser() -> argparse.ArgumentParser:
                        "fractions enter; they keep their default partial sum "
                        "and untargeted siblings are left as they are."
                    ))
+    p.add_argument("--no-scoe-appliance-knob", dest="scoe_appliance_knob",
+                   action="store_false",
+                   help=(
+                       "Keep residential/commercial appliance electricity "
+                       "fixed in the Phase-2 QP (cal-option in {3,4,5}). By "
+                       "default the QP also solves each category's "
+                       "appliance share of consumption and writes it back by "
+                       "rescaling consumpinit_scoe_*_elec_appliances and "
+                       "consumpinit_scoe_*_heat_energy, keeping the sector "
+                       "total. Use this flag to compare with the earlier "
+                       "behaviour."
+                   ))
     p.add_argument("--consumption-lb", type=float, default=None,
                    help=(
                        "Lower-bound scale factor applied to every consumption "
@@ -175,6 +187,7 @@ def main() -> None:
         gamma                  = args.gamma,
         enforce_varspec_bounds = args.enforce_varspec_bounds,
         simplex_mode           = args.simplex_mode,
+        scoe_appliance_knob    = args.scoe_appliance_knob,
         consumption_lb         = args.consumption_lb,
         consumption_ub         = args.consumption_ub,
         verbose                = not args.quiet,
